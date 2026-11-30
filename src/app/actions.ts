@@ -78,7 +78,10 @@ export async function loginAction(_: unknown, form: FormData): Promise<{ error?:
     await admin.logAccess({ companyId: user?.companyId ?? null, userId: user?.id ?? null, email, type: "FALHA", ...meta });
     return { error: "E-mail ou senha inválidos." };
   }
-  const next = String(form.get("next") ?? "");
+  let next = String(form.get("next") ?? "");
+  // login feito dentro do Frédy/WTS ("Apps"): lá o navegador não manda o login normal e a gestão volta para o login
+  // a cada clique; dentro do quadro só a venda rápida funciona (a gestão completa abre em nova aba)
+  if (form.get("embedded") === "1" && !next.startsWith("/balcao")) next = "/balcao";
   // entrando pela venda rápida (popup, inclusive embutido no WTS): guarda também o login de longa duração do popup
   await createSession(user.id, { embedded: next.startsWith("/balcao") || user.role === "ATENDENTE" });
   await admin.logAccess({ companyId: user.companyId, userId: user.id, email, type: "LOGIN", ...meta });

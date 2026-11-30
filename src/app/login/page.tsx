@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { Plane, ShieldCheck } from "lucide-react";
 import { getContext } from "@/server/auth";
 import { LoginForm } from "./login-form";
@@ -11,7 +12,10 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   const next = sp.next ? safeNext(sp.next, "") || undefined : undefined;
   const ctx = await getContext();
   if (ctx) {
-    const dest = ctx.role === "ATENDENTE" && !(next ?? "").startsWith("/balcao") ? "/balcao" : (next ?? "/");
+    // aberta dentro do Frédy/WTS: a gestão não funciona no quadro, então quem já entrou vai para a venda rápida
+    const inFrame = (await headers()).get("sec-fetch-dest") === "iframe";
+    const toQuick = (ctx.role === "ATENDENTE" || inFrame) && !(next ?? "").startsWith("/balcao");
+    const dest = toQuick ? "/balcao" : (next ?? "/");
     // só o login longo do popup: ele não abre a gestão, então pede o login normal
     if (!ctx.viaEmbed || dest.startsWith("/balcao") || ctx.role === "ATENDENTE") redirect(dest);
   }
