@@ -16,6 +16,7 @@ vi.mock("@anthropic-ai/sdk", () => {
 
 import { prisma } from "@/server/db";
 import { extractSaleFromFile } from "@/server/services/ai-extract";
+import { encryptSecret } from "@/server/secrets";
 import { makeCompany } from "./helpers";
 
 type Env = Awaited<ReturnType<typeof makeCompany>>;
@@ -50,15 +51,13 @@ describe("venda por print com IA", () => {
     env = await makeCompany("IA");
   });
 
-  it("sem a chave da IA, avisa que a leitura não está ativada", async () => {
-    const old = process.env.ANTHROPIC_API_KEY;
-    delete process.env.ANTHROPIC_API_KEY;
-    await expect(extractSaleFromFile(env.seller, png)).rejects.toThrow(/ANTHROPIC_API_KEY/);
-    process.env.ANTHROPIC_API_KEY = old;
+  it("sem a chave da agência, avisa onde configurar", async () => {
+    await expect(extractSaleFromFile(env.seller, png)).rejects.toThrow(/Configurações › Integrações/);
   });
 
   it("converte valores em centavos, vincula cliente pelo CPF e fornecedor pelo nome, e descarta datas inválidas", async () => {
-    process.env.ANTHROPIC_API_KEY = "teste";
+    const value = JSON.stringify({ provider: "ANTHROPIC", keyEnc: encryptSecret("sk-ant-teste"), keyHint: "…este", model: null, updatedAt: "", lastError: null, lastOkAt: null });
+    await prisma.platformSetting.create({ data: { key: `ia.empresa.${env.company.id}`, value } });
     parse.mockResolvedValueOnce(output());
     const d = await extractSaleFromFile(env.seller, png);
     expect(d.client.match?.id).toBe(env.client.id);

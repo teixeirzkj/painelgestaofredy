@@ -1,11 +1,14 @@
 /**
- * Leitura de reserva por IA (Claude): o vendedor envia o print ou o PDF da reserva e o sistema devolve os dados
+ * Leitura de reserva por IA: o vendedor envia o print ou o PDF da reserva e o sistema devolve os dados
  * para PRÉ-PREENCHER o formulário de venda. Nada é gravado aqui: o vendedor revisa, ajusta a forma de pagamento
- * e confirma. Requer a variável ANTHROPIC_API_KEY; sem ela a função avisa que a leitura não está ativada.
+ * e confirma. Usa a chave da PRÓPRIA agência (Anthropic ou OpenAI), configurada em Configurações › Integrações.
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
+import OpenAI from "openai";
+import { zodTextFormat } from "openai/helpers/zod";
 import { z } from "zod/v4";
+import { aiCredentials, noteAiResult } from "./ai-config";
 import { prisma, Prisma } from "../db";
 import { clientScope } from "./registry";
 import { assertCan, type Ctx } from "../context";
@@ -17,9 +20,6 @@ import { onlyDigits } from "@/lib/utils";
 export const AI_EXTRACT_MAX_BYTES = 8 * 1024 * 1024;
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
 type ImageType = (typeof IMAGE_TYPES)[number];
-
-// Menor modelo (mais barato): Claude Haiku 5.5. Ele não tem modelo reserva no servidor (não enviar "fallbacks").
-const MODEL = "claude-haiku-5-5";
 
 const ExtractionSchema = z.object({
   isTravelBooking: z.boolean().describe("true se o documento é uma reserva, orçamento, voucher, bilhete ou confirmação de viagem"),
@@ -78,9 +78,58 @@ Regras:
 - Passageiros: todos os nomes listados como passageiros/hóspedes.
 - Se o documento não for de viagem, marque isTravelBooking = false.`;
 
-function client() {
-  if (!process.env.ANTHROPIC_API_KEY) throw new AppError("A leitura por IA ainda não está ativada: falta configurar a chave ANTHROPIC_API_KEY nas variáveis do sistema.");
-  return new Anthropic();
+type Extraction = z.infer<typeof ExtractionSchema>;
+type FileIn = { bytes: Buffer; mimeType: string; name: string };
+const ASK = "Extraia os dados desta reserva para cadastrar a venda.";
+
+async function readWithAnthropic(apiKey: string, model: string, file: FileIn): Promise<Extraction | null> {
+  const data = file.bytes.toString("base64");
+  const source: Anthropic.Beta.BetaContentBlockParam =
+    file.mimeType === "application/pdf"
+      ? { type: "document", source: { type: "base64", media_type: "application/pdf", data } }
+      : { type: "image", source: { type: "base64", media_type: file.mimeType as ImageType, data } };
+  const res = await new Anthropic({ apiKey, authToken: null }).beta.messages.parse({
+    model,
+    max_tokens: 16000,
+    output_config: { effort: "low", format: betaZodOutputFormat(ExtractionSchema) },
+    system: SYSTEM,
+    messages: [{ role: "user", content: [source, { type: "text", text: ASK }] }],
+  });
+  if (res.stop_reason === "refusal") throw new AppError("A IA não conseguiu ler este documento. Preencha a venda manualmente.");
+  return res.parsed_output ?? null;
+}
+
+async function readWithOpenAI(apiKey: string, model: string, file: FileIn): Promise<Extraction | null> {
+  const dataUrl = `data:${file.mimeType};base64,${file.bytes.toString("base64")}`;
+  const part: OpenAI.Responses.ResponseInputContent =
+    file.mimeType === "application/pdf" ? { type: "input_file", filename: file.name || "reserva.pdf", file_data: dataUrl } : { type: "input_image", image_url: dataUrl, detail: "high" };
+  const res = await new OpenAI({ apiKey, organization: null, project: null }).responses.parse({
+    model,
+    instructions: SYSTEM,
+    input: [{ role: "user", content: [part, { type: "input_text", text: ASK }] }],
+    text: { format: zodTextFormat(ExtractionSchema, "reserva") },
+  });
+  const refused = res.output.some((o) => o.type === "message" && o.content.some((c) => c.type === "refusal"));
+  if (refused) throw new AppError("A IA não conseguiu ler este documento. Preencha a venda manualmente.");
+  return res.output_parsed ?? null;
+}
+
+/** Erro do provedor em palavras simples (vale para Anthropic e OpenAI). */
+function providerError(e: unknown, provider: string): AppError | null {
+  const name = provider === "ANTHROPIC" ? "Anthropic" : "OpenAI";
+  if (e instanceof Anthropic.AuthenticationError || e instanceof OpenAI.AuthenticationError)
+    return new AppError(`A chave da ${name} foi recusada. O administrador precisa conferir a chave em Configurações › Integrações.`);
+  if (e instanceof Anthropic.PermissionDeniedError || e instanceof OpenAI.PermissionDeniedError) return new AppError(`A chave da ${name} não tem permissão para este modelo. Confira a chave ou o modelo em Configurações › Integrações.`);
+  if (e instanceof Anthropic.NotFoundError || e instanceof OpenAI.NotFoundError) return new AppError(`O modelo configurado não existe na conta da ${name}. Confira o modelo em Configurações › Integrações.`);
+  if (e instanceof Anthropic.RateLimitError || e instanceof OpenAI.RateLimitError)
+    return new AppError(`A conta da ${name} atingiu o limite de uso ou está sem crédito. Tente de novo em instantes ou confira o saldo da conta.`);
+  if (e instanceof Anthropic.BadRequestError || e instanceof OpenAI.BadRequestError) {
+    const msg = (e as { message?: string }).message ?? "";
+    if (/credit|billing|balance|quota/i.test(msg)) return new AppError(`A conta da ${name} está sem crédito. Adicione saldo na conta do provedor.`);
+    return new AppError("O arquivo não pôde ser lido pela IA (formato ou tamanho). Tente um print mais nítido.");
+  }
+  if (e instanceof Anthropic.APIError || e instanceof OpenAI.APIError) return new AppError(`O serviço da ${name} está indisponível agora. Tente de novo em alguns minutos.`);
+  return null;
 }
 
 const isoOrEmpty = (v: string | null) => (v && isIsoDate(v) ? v : "");
@@ -93,30 +142,22 @@ export async function extractSaleFromFile(ctx: Ctx, file: { bytes: Buffer; mimeT
   if (file.bytes.length > AI_EXTRACT_MAX_BYTES) throw new AppError("Arquivo acima de 8 MB. Envie um print ou PDF menor.");
   const isPdf = file.mimeType === "application/pdf";
   if (!isPdf && !IMAGE_TYPES.includes(file.mimeType as ImageType)) throw new AppError("Envie uma imagem (PNG, JPG, WEBP) ou um PDF.");
-  const data = file.bytes.toString("base64");
-  const source: Anthropic.Beta.BetaContentBlockParam = isPdf
-    ? { type: "document", source: { type: "base64", media_type: "application/pdf", data } }
-    : { type: "image", source: { type: "base64", media_type: file.mimeType as ImageType, data } };
 
-  let parsed: z.infer<typeof ExtractionSchema> | null = null;
+  const { provider, apiKey, model } = await aiCredentials(ctx.companyId);
+  let parsed: Extraction | null = null;
   try {
-    const res = await client().beta.messages.parse({
-      model: MODEL,
-      max_tokens: 16000,
-      output_config: { effort: "low", format: betaZodOutputFormat(ExtractionSchema) },
-      system: SYSTEM,
-      messages: [{ role: "user", content: [source, { type: "text", text: "Extraia os dados desta reserva para cadastrar a venda." }] }],
-    });
-    if (res.stop_reason === "refusal") throw new AppError("A IA não conseguiu ler este documento. Preencha a venda manualmente.");
-    parsed = res.parsed_output ?? null;
+    parsed = provider === "OPENAI" ? await readWithOpenAI(apiKey, model, file) : await readWithAnthropic(apiKey, model, file);
   } catch (e) {
     if (e instanceof AppError) throw e;
-    if (e instanceof Anthropic.AuthenticationError) throw new AppError("A chave da IA (ANTHROPIC_API_KEY) foi recusada. Confira a chave nas variáveis do sistema.");
-    if (e instanceof Anthropic.RateLimitError) throw new AppError("Muitas leituras ao mesmo tempo. Tente de novo em instantes.");
-    if (e instanceof Anthropic.BadRequestError) throw new AppError("O arquivo não pôde ser lido pela IA (formato ou tamanho). Tente um print mais nítido.");
-    if (e instanceof Anthropic.APIError) throw new AppError("O serviço de IA está indisponível agora. Tente de novo em alguns minutos.");
+    const friendly = providerError(e, provider);
+    if (friendly) {
+      // problema de chave/conta fica registrado para o administrador ver na tela de integrações
+      if (!/arquivo não pôde ser lido|indisponível/.test(friendly.message)) await noteAiResult(ctx.companyId, friendly.message);
+      throw friendly;
+    }
     throw e;
   }
+  await noteAiResult(ctx.companyId, null);
   if (!parsed) throw new AppError("A IA não devolveu dados legíveis. Tente outro print ou preencha manualmente.");
   if (!parsed.isTravelBooking) throw new AppError("O arquivo não parece uma reserva de viagem.");
 

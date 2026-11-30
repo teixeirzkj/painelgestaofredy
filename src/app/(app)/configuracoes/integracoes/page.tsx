@@ -6,6 +6,8 @@ import { QuickSaleLink } from "./quick-sale-link";
 import { PageHeader } from "@/components/ui";
 import { PRODUCT_TYPES } from "@/lib/constants";
 import { FredyIntegrationPanel } from "./fredy-client";
+import { AiConfigPanel } from "./ai-config-client";
+import { getAiConfig } from "@/server/services/ai-config";
 
 export const metadata = { title: "Integrações" };
 
@@ -38,6 +40,7 @@ export default async function IntegrationsPage() {
         productTypes={PRODUCT_TYPES.values.map((v) => ({ value: v, label: PRODUCT_TYPES.label(v) }))}
         fieldTargets={FIELD_TARGETS}
       />
+      <AiConfigPanel config={await getAiConfig(ctx)} />
       <QuickSaleLink base={base} />
     </>
   );

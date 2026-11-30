@@ -9,6 +9,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { after } from "next/server";
 import * as fredy from "@/server/services/fredy";
+import * as aiConfig from "@/server/services/ai-config";
 import * as zapsign from "@/server/services/zapsign";
 import { prisma } from "@/server/db";
 import { headers } from "next/headers";
@@ -265,6 +266,11 @@ export const saveFredyMappingAction = async (input: unknown) => act((ctx) => fre
 export const testFredyAction = async () => act((ctx) => fredy.testFredyConnection(ctx));
 export const registerFredyWebhookAction = async () => act(async (ctx) => (assertCan(ctx, "settings.manage"), fredy.registerFredyWebhook(ctx.companyId)));
 export const disconnectFredyAction = async () => act((ctx) => fredy.disconnectFredy(ctx), "Frédy desconectado.");
+
+// ------------------------------ IA da agência (leitura de prints) ------------------------------
+export const saveAiConfigAction = async (input: { provider: string; key?: string | null; model?: string | null }) =>
+  act((ctx) => aiConfig.saveAiConfig(ctx, { provider: String(input?.provider ?? ""), key: typeof input?.key === "string" ? input.key.slice(0, 300) : null, model: typeof input?.model === "string" ? input.model.slice(0, 80) : null }), "Chave da IA salva e conferida.");
+export const removeAiConfigAction = async () => act((ctx) => aiConfig.removeAiConfig(ctx), "Leitura por IA desligada.");
 
 // ------------------------------ Assinatura online (ZapSign) ------------------------------
 export const sendContractToSignatureAction = async (id: string, input: unknown) =>
