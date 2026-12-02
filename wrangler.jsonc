@@ -27,10 +27,10 @@
 	// Mesmos horários do vercel.json (UTC): automações 10h, monitor de voos 9h
 	"triggers": { "crons": ["0 10 * * *", "0 9 * * *"] },
 	// STORAGE_DRIVER: arquivos no PostgreSQL (na Vercel era o padrão automático)
-	// APP_URL: endereço público usado nos webhooks do Frédy/ZapSign (na Vercel vinha de VERCEL_PROJECT_PRODUCTION_URL)
+	// APP_URL: endereço público (domínio principal) usado nos webhooks do Frédy/Monde/ZapSign (na Vercel vinha de VERCEL_PROJECT_PRODUCTION_URL)
 	"vars": {
 		"STORAGE_DRIVER": "database",
-		"APP_URL": "https://painelgestaofredy.leadsteteatete.workers.dev"
+		"APP_URL": "https://gestao.teteatete.com.br"
 	},
 	"observability": { "enabled": true }
 	// Segredos (npx wrangler secret put NOME): AUTH_SECRET, CRON_SECRET, DATABASE_URL, DATABASE_URL_UNPOOLED

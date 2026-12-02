@@ -14,7 +14,7 @@ export default {
   async scheduled(controller, env, ctx) {
     const path = CRON_ROUTES[controller.cron];
     if (!path) return;
-    const base = env.APP_URL || "https://painelgestaofredy.leadsteteatete.workers.dev";
+    const base = env.APP_URL || "https://gestao.teteatete.com.br";
     const req = new Request(new URL(path, base), { headers: { authorization: `Bearer ${env.CRON_SECRET}` } });
     const res = await handler.fetch(req, env, ctx);
     console.log(`cron ${controller.cron} ${path} -> ${res.status}`, (await res.text()).slice(0, 500));
