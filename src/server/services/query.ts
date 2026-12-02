@@ -1,13 +1,13 @@
 import type { Tx } from "../db";
 
-const isPostgres = (process.env.DATABASE_URL ?? "").startsWith("postgres");
+const isPostgres = () => (process.env.DATABASE_URL ?? "").startsWith("postgres");
 
 /**
  * Filtro "contém" sem diferenciar maiúsculas. No SQLite o LIKE já é case-insensitive (ASCII);
  * no PostgreSQL é necessário mode: "insensitive".
  */
 export function textContains(value: string): { contains: string } {
-  return (isPostgres ? { contains: value, mode: "insensitive" } : { contains: value }) as { contains: string };
+  return (isPostgres() ? { contains: value, mode: "insensitive" } : { contains: value }) as { contains: string };
 }
 
 /** Delegado comum a Receivable e Payable (mesma forma nos campos usados na sincronização). */

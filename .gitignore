@@ -8,3 +8,9 @@ storage/*
 next-env.d.ts
 *.tsbuildinfo
 .vercel
+
+# Cloudflare (OpenNext)
+.open-next
+.wrangler
+.dev.vars*
+prisma/schema.cf.prisma

@@ -1,0 +1,37 @@
+{
+	// Versão Cloudflare Workers (OpenNext). Build e deploy: npm run cf:deploy
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "painelgestaofredy",
+	"account_id": "f3e7245919cc3a39981902f7c9d31007",
+	// cloudflare-worker.js = worker do OpenNext + os crons que antes eram do vercel.json
+	"main": "cloudflare-worker.js",
+	"compatibility_date": "2026-11-20",
+	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+	"assets": {
+		"directory": ".open-next/assets",
+		"binding": "ASSETS"
+	},
+	"services": [
+		{
+			// Self-reference service binding, o nome precisa ser igual ao do worker
+			"binding": "WORKER_SELF_REFERENCE",
+			"service": "painelgestaofredy"
+		}
+	],
+	"r2_buckets": [
+		{
+			"binding": "NEXT_INC_CACHE_R2_BUCKET",
+			"bucket_name": "painelgestaofredy-opennext-cache"
+		}
+	],
+	// Mesmos horários do vercel.json (UTC): automações 10h, monitor de voos 9h
+	"triggers": { "crons": ["0 10 * * *", "0 9 * * *"] },
+	// STORAGE_DRIVER: arquivos no PostgreSQL (na Vercel era o padrão automático)
+	// APP_URL: endereço público usado nos webhooks do Frédy/ZapSign (na Vercel vinha de VERCEL_PROJECT_PRODUCTION_URL)
+	"vars": {
+		"STORAGE_DRIVER": "database",
+		"APP_URL": "https://painelgestaofredy.leadsteteatete.workers.dev"
+	},
+	"observability": { "enabled": true }
+	// Segredos (npx wrangler secret put NOME): AUTH_SECRET, CRON_SECRET, DATABASE_URL, DATABASE_URL_UNPOOLED
+}
