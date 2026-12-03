@@ -630,7 +630,7 @@ function emitConfirmed(tx: Tx, ctx: Ctx, saleId: string, code: string, client: {
   });
 }
 
-export async function createSale(ctx: Ctx, raw: unknown, meta?: { origin: "API" | "FREDY" | "MONDE"; externalRef: string }) {
+export async function createSale(ctx: Ctx, raw: unknown, meta?: { origin: "API" | "FREDY" | "MONDE" | "OPERADORA"; externalRef: string }) {
   assertCan(ctx, "sales.create");
   const imported = meta?.origin === "MONDE";
   const input = saleInputSchema.parse(raw);

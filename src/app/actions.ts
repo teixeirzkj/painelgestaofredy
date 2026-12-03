@@ -25,6 +25,7 @@ import * as sales from "@/server/services/sales";
 import * as finance from "@/server/services/finance";
 import * as clientImport from "@/server/services/client-import";
 import * as monde from "@/server/services/monde";
+import * as operatorImport from "@/server/services/operator-import";
 import * as flights from "@/server/services/flights";
 import * as flightMonitor from "@/server/services/flight-monitor";
 import * as registry from "@/server/services/registry";
@@ -107,9 +108,11 @@ function dispatchSoon(companyId: string) {
 }
 
 // ------------------------------ Vendas ------------------------------
-export const createSaleAction = async (input: unknown, opts?: { fredyCardId?: string | null; balcaoFlowId?: string | null }) =>
+export const createSaleAction = async (input: unknown, opts?: { fredyCardId?: string | null; balcaoFlowId?: string | null; importRef?: string | null }) =>
   act(async (ctx) => {
     dispatchSoon(ctx.companyId);
+    // venda conferida a partir de uma reserva de operadora: mesmo createSale, com a origem gravada (não duplica)
+    if (opts?.importRef) return operatorImport.createSaleFromImport(ctx, input, opts.importRef);
     // venda feita pela tela do vendedor a partir de um card: fica ligada ao card (a confirmação atualiza o card)
     const link = opts?.fredyCardId ? await fredy.assertCardAvailable(ctx, opts.fredyCardId) : null;
     const sale = await sales.createSale(ctx, input, link?.meta);
@@ -292,4 +295,12 @@ export const importMondeSalesBatchAction = async () => act((ctx) => monde.import
 export const syncMondeExtrasBatchAction = async (afterId: string | null) => act((ctx) => monde.syncMondeExtrasBatch(ctx, { afterId }));
 export const enableMondeWebhookAction = async () => act((ctx) => monde.enableMondeWebhook(ctx), "Atualização automática ligada.");
 export const disableMondeWebhookAction = async () => act((ctx) => monde.disableMondeWebhook(ctx), "Atualização automática desligada.");
+
+// ------------------------------ Importação de reservas das operadoras ------------------------------
+export const saveOperatorConnectionAction = async (input: operatorImport.SaveConnectionInput) => act((ctx) => operatorImport.saveOperatorConnection(ctx, input), "Operadora salva. Use “Testar conexão” para conferir.");
+export const removeOperatorConnectionAction = async (operatorKey: string) => act((ctx) => operatorImport.removeOperatorConnection(ctx, operatorKey), "Conexão removida.");
+export const testOperatorConnectionAction = async (operatorKey: string) => act((ctx) => operatorImport.testOperatorConnection(ctx, operatorKey));
+export const searchOperatorAction = async (input: operatorImport.SearchInput) => act((ctx) => operatorImport.searchOperator(ctx, input));
+export const createClientFromBookingAction = async (source: string, externalId: string) => act((ctx) => operatorImport.createClientFromBooking(ctx, source, externalId), "Cliente pronto para a venda.");
+export const importFromMondeAction = async (mondeId: string) => act((ctx) => operatorImport.importFromMonde(ctx, mondeId));
 export const sendTestWebhookAction = async () => act((ctx) => automations.sendTestWebhook(ctx), "Evento de teste enviado ao webhook.");

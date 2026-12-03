@@ -74,6 +74,8 @@ model Company {
   fredyEvents        FredyWebhookEvent[]
   signatureRequests  SignatureRequest[]
   mondeIntegration   MondeIntegration?
+  operatorConnections OperatorConnection[]
+  operatorImports    OperatorImport[]
   auditLogs          AuditLog[]
   attachments        Attachment[]
   statementLines     BankStatementLine[]
@@ -231,6 +233,7 @@ model Supplier {
   invoices           SupplierInvoice[]
   commissionRules    CommissionRule[]
   intermediatedSales Sale[]            @relation("SaleIntermediary")
+  operatorConnections OperatorConnection[]
 
   @@index([companyId, name])
 }
@@ -1151,4 +1154,45 @@ model FlightChange {
   @@unique([companyId, dedupeKey])
   @@index([companyId, resolvedAt])
   @@index([saleId])
+}
+
+/// Conexão direta da agência com uma operadora (Infotravel, Wooba, Genius, Azul Viagens) para importar reservas.
+/// Segredos (senha da API) ficam criptografados em secretsEnc (AES-256-GCM) e nunca voltam para o navegador.
+model OperatorConnection {
+  id          String    @id @default(cuid())
+  companyId   String
+  company     Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  operatorKey String // ORINTER | BWT | FRT_OPERADORA | FRT_CONSOLIDADORA | AZUL_VIAGENS (src/server/operators/catalog.ts)
+  connector   String // INFOTRAVEL | WOOBA | GENIUS | AZUL_VIAGENS
+  configJson  String    @default("{}") // dados não secretos: endereço do webservice, client, código da agência, usuário
+  secretsEnc  String? // { password, ... } criptografado
+  secretHint  String? // final da senha, só para conferência na tela
+  supplierId  String? // cadastro do fornecedor/operadora que fatura (conta a pagar, over e fatura)
+  supplier    Supplier? @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  status      String    @default("NAO_TESTADA") // NAO_TESTADA | OK | ERRO
+  lastError   String?
+  lastTestAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([companyId, operatorKey])
+}
+
+/// Registro de cada importação de reserva de operadora (auditoria e conferência).
+model OperatorImport {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  operatorKey String // operadora, ou MONDE quando veio pelo atalho do Monde
+  connector   String
+  externalId  String // id da reserva/orçamento/venda na origem
+  externalRef String // chave gravada em Sale.externalRef (op:<OPERADORA>:<id> ou monde:<id>)
+  status      String // IMPORTADA | DUPLICADA | ERRO
+  saleId      String?
+  userId      String?
+  message     String?
+  createdAt   DateTime @default(now())
+
+  @@index([companyId, createdAt])
+  @@index([companyId, externalRef])
 }

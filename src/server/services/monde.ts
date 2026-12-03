@@ -43,7 +43,7 @@ async function paced() {
   lastCall = Date.now();
 }
 
-async function mondeGet<T = Obj>(token: string, path: string, opts: { allowNotFound?: boolean } = {}): Promise<T | null> {
+export async function mondeGet<T = Obj>(token: string, path: string, opts: { allowNotFound?: boolean } = {}): Promise<T | null> {
   for (let attempt = 0; ; attempt++) {
     await paced();
     const res = await fetch(BASE + path, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "Content-Type": "application/json" }, signal: AbortSignal.timeout(20_000) });
@@ -62,11 +62,11 @@ async function mondeGet<T = Obj>(token: string, path: string, opts: { allowNotFo
   }
 }
 
-type Page<T> = { data: T[]; pagination: { has_next_page: boolean; next_cursor: string | null } };
+export type Page<T> = { data: T[]; pagination: { has_next_page: boolean; next_cursor: string | null } };
 const withCursor = (path: string, cursor: string | null | undefined) => (cursor ? `${path}${path.includes("?") ? "&" : "?"}cursor=${encodeURIComponent(cursor)}` : path);
 
 /** Consultas com cache (pessoas, cidades, contas e formas de pagamento se repetem entre vendas). */
-class MondeReader {
+export class MondeReader {
   private cache = new Map<string, Promise<Obj | null>>();
   constructor(readonly token: string) {}
   get(path: string) {
@@ -300,7 +300,7 @@ export async function importMondeBatch(ctx: Ctx) {
 
 type MondeBill = { id: string; amount?: number; final_amount?: number; due_date?: string; settlement_date?: string | null; canceled?: boolean; payment_method?: Ref };
 type ProductPassenger = { canceled_at?: string | null; person?: Ref };
-type MondeProduct = Obj & {
+export type MondeProduct = Obj & {
   id: string;
   status?: string;
   currency?: string;
@@ -337,7 +337,7 @@ export type MondeSale = {
 type SaleError = { id: string; numero: number | null; motivo: string };
 type MondeAttachment = { id: string; description?: string | null; extension?: string | null; content_type?: string | null; download_url?: string | null };
 
-const KINDS = [
+export const KINDS = [
   "airline_tickets",
   "hotels",
   "travel_packages",
@@ -352,7 +352,7 @@ const KINDS = [
   "operations",
   "others",
 ] as const;
-const PRODUCT_TYPE: Record<(typeof KINDS)[number], ProductType> = {
+export const PRODUCT_TYPE: Record<(typeof KINDS)[number], ProductType> = {
   airline_tickets: "AEREO",
   hotels: "HOTEL",
   travel_packages: "PACOTE",
@@ -380,7 +380,7 @@ const SUPPLIER_CATEGORY: Record<ProductType, string> = {
   OUTROS: "OUTROS",
 };
 
-const cents = (v: unknown) => Math.round((typeof v === "number" ? v : Number(v ?? 0) || 0) * 100);
+export const cents = (v: unknown) => Math.round((typeof v === "number" ? v : Number(v ?? 0) || 0) * 100);
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
 const date = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null);
 const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
@@ -400,7 +400,7 @@ export function mapPaymentMethod(name: string | null): PaymentMethod {
 }
 
 /** Texto curto do produto (o Monde guarda os detalhes em campos diferentes por tipo). */
-function productDescription(kind: (typeof KINDS)[number], p: MondeProduct) {
+export function productDescription(kind: (typeof KINDS)[number], p: MondeProduct) {
   const segs = (p.segments as { origin?: string; destination?: string }[] | undefined) ?? [];
   const route = segs.length ? `${segs[0].origin ?? ""} → ${segs[segs.length - 1].destination ?? ""}` : null;
   const parts = [
@@ -416,10 +416,10 @@ function productDescription(kind: (typeof KINDS)[number], p: MondeProduct) {
   ].filter(Boolean);
   return parts.length ? parts.join(" · ").slice(0, 300) : null;
 }
-function productStart(p: MondeProduct) {
+export function productStart(p: MondeProduct) {
   return date(p.begin_date) ?? date(p.check_in) ?? date(p.departure_date) ?? date(p.pickup_date) ?? date((p.segments as { departure_date?: string }[] | undefined)?.[0]?.departure_date);
 }
-function productLocator(p: MondeProduct) {
+export function productLocator(p: MondeProduct) {
   return (str(p.locator) ?? str(p.booking_number) ?? str(p.document))?.slice(0, 60) ?? null;
 }
 function saleDestination(d: MondeSale) {
@@ -780,6 +780,37 @@ async function importAccount(ctx: Ctx) {
   }
   const a = await prisma.financialAccount.create({ data: { companyId: ctx.companyId, name: IMPORT_ACCOUNT_NAME, type: "OUTRA" } });
   return a.id;
+}
+
+/** Credencial da API do Monde da agência (atalho "Importar da operadora": a venda veio da operadora pelo Importar do Monde). */
+export async function mondeCredential(ctx: Ctx) {
+  const { token } = await loadConnection(ctx);
+  return token;
+}
+
+/**
+ * Importa UMA venda do Monde (escolhida na tela "Importar da operadora"), pelo mesmo caminho da importação em
+ * lote: cliente, produtos, parcelas, baixas do que já está pago, voos e anexos. Venda já importada não duplica.
+ */
+export async function importMondeSaleById(ctx: Ctx, mondeId: string): Promise<{ saleId: string; code: string; created: boolean }> {
+  assertCan(ctx, "sales.create");
+  assertCan(ctx, "sales.edit_all");
+  assertCan(ctx, "finance.manage");
+  if (!/^[A-Za-z0-9-]{1,64}$/.test(mondeId)) throw new AppError("Venda do Monde inválida.");
+  const find = () => prisma.sale.findFirst({ where: { companyId: ctx.companyId, externalRef: `monde:${mondeId}` }, select: { id: true, code: true } });
+  const existing = await find();
+  if (existing) return { saleId: existing.id, code: existing.code, created: false };
+  const { token } = await loadConnection(ctx);
+  const reader = new MondeReader(token);
+  const env: ImportEnv = {
+    accountId: await importAccount(ctx),
+    users: await prisma.user.findMany({ where: { companyId: ctx.companyId, active: true }, select: { id: true, name: true } }),
+  };
+  const out = await importOneSale(ctx, reader, mondeId, env);
+  if (out === "ignorada") throw new AppError("A venda não tem produto ativo com valor no Monde (ou foi excluída lá).");
+  const sale = await find();
+  if (!sale) throw new AppError("A venda não foi gravada. Tente de novo.");
+  return { saleId: sale.id, code: sale.code, created: true };
 }
 
 export async function restartMondeSalesImport(ctx: Ctx) {

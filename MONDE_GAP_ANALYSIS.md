@@ -33,7 +33,7 @@ Referência funcional: páginas públicas do Monde (`monde.com.br/recursos`, `/o
 | Multa do fornecedor / multa retida do cliente | ✅ | A multa do fornecedor é despesa; a retida do cliente é receita. |
 | Remarcação com histórico | 🟡 | A edição da venda registra auditoria com antes/depois. Não existe um tipo "remarcação" dedicado. |
 | Produtos especiais (milhas, câmbio, permuta, bloqueio aéreo, moeda estrangeira) | ⏳ | — |
-| Importação de vendas de portais de fornecedores | 🔌 | Depende de API de cada fornecedor. |
+| Importação de vendas de portais de fornecedores | 🟡 / 🔌 | *Vendas › Importar da operadora* (Orinter, BWT, FRT Operadora, FRT Consolidadora, Azul Viagens). **Atalho pelo Monde funcionando**: busca a venda que entrou no Monde pelo "Importar" da operadora, por número ou data (API v3), e grava com parcelas e baixas. **Direto na operadora**: conector Infotravel implementado (login e consulta pelo nº da reserva; busca por data depende da referência Backoffice da Infotera). Wooba API Sales, Genius e Azul Viagens estão preparados, aguardando especificação. A conferência pré-preenche a venda e grava pelo mesmo fluxo da nova venda, sem duplicar. Ver [docs/plano-importacao-operadoras.md](docs/plano-importacao-operadoras.md). |
 
 ## 2. Viagens (agrupamento de vendas)
 
@@ -133,7 +133,7 @@ Referência funcional: páginas públicas do Monde (`monde.com.br/recursos`, `/o
 | Eventos para automações (venda, pagamento, contrato, pré-viagem, pós-venda) | ✅ | `GET /api/v1/eventos` (pull) ou webhook assinado com HMAC. |
 | Jornada da venda visível (orçamento → venda → financeiro → contrato → pré-viagem → pós-venda) | ✅ | Linha do tempo no detalhe da venda, com as etapas que ainda pedem informação. |
 | Adaptador nativo para o CRM Frédy | 🔌 | Interface pronta (`FredyCrmAdapter`) e **desativada**: endpoint, autenticação e contrato dependem da equipe Frédy. Nada é presumido. |
-| Integrações com fornecedores (Wooba, Infotravel etc.) | 🔌 | — |
+| Integrações com fornecedores (Wooba, Infotravel etc.) | 🟡 / 🔌 | Infotravel implementado para consulta de reservas. Wooba, Genius e Azul Viagens preparados. Credenciais por agência, criptografadas, com "Testar conexão" em Configurações › Integrações. Ver a linha "Importação de vendas de portais de fornecedores". |
 | Envio de mensagens (WhatsApp) | 🔌 | Os eventos indicam `messagingAllowed` conforme o consentimento; o disparo depende do canal autorizado no Frédy. |
 
 ## Próximas prioridades sugeridas

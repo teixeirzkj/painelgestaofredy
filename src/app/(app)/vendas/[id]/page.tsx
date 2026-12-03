@@ -41,6 +41,7 @@ const ACTION_LABEL: Record<string, string> = {
   "viagem.venda_vinculada": "Vinculada a uma viagem",
   "viagem.venda_desvinculada": "Desvinculada da viagem",
   "orcamento.recebido_api": "Orçamento recebido por integração",
+  "venda.importada_operadora": "Importada da operadora",
 };
 
 /** "Fornecedor: ..." de cada produto, em palavras simples. */

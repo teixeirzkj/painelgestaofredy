@@ -8,6 +8,9 @@ import { PRODUCT_TYPES } from "@/lib/constants";
 import { FredyIntegrationPanel } from "./fredy-client";
 import { AiConfigPanel } from "./ai-config-client";
 import { getAiConfig } from "@/server/services/ai-config";
+import { listOperatorConnections } from "@/server/services/operator-import";
+import { supplierOptions } from "@/server/services/registry";
+import { OperatorsPanel } from "./operators-client";
 
 export const metadata = { title: "Integrações" };
 
@@ -41,6 +44,7 @@ export default async function IntegrationsPage() {
         fieldTargets={FIELD_TARGETS}
       />
       <AiConfigPanel config={await getAiConfig(ctx)} />
+      <OperatorsPanel operators={await listOperatorConnections(ctx)} suppliers={await supplierOptions(ctx)} />
       <QuickSaleLink base={base} />
     </>
   );

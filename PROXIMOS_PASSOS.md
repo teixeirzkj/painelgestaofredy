@@ -79,7 +79,7 @@ No ar em https://painelgestaofredy.vercel.app (GitHub teixeirzkj/painelgestaofre
 
 - [x] **(eu)** Documentos do cliente com imagem: fotos de RG, CPF, CNH, passaporte, visto e outros, com número e validade, na ficha do cliente. Dá para enviar, arrastar, colar ou tirar a foto pelo celular. O número do RG e do passaporte completa o cadastro.
 - [x] **(eu)** Importar clientes por planilha (CSV, com modelo para baixar). Não duplica: completa só os campos vazios.
-- [x] **(eu)** Importar clientes do Monde pela API oficial, com login e senha de um usuário com acesso total no Monde. A API do Monde **não entrega vendas nem as imagens** dos documentos.
+- [x] **(eu)** Importar clientes do Monde pela API oficial. A API v2 (login e senha) não entregava vendas; a **API v3 entrega** (`GET /sales`, `GET /sales/{id}`), e a gestão já importa as vendas do Monde em lote, por webhook e uma a uma pelo "Importar da operadora". As imagens dos documentos das pessoas continuam sem vir.
 - [ ] **(você)** Exportar do Monde a planilha de vendas e me mandar um arquivo de exemplo. **(eu)** faço a importação das vendas antigas a partir das colunas reais.
 - [x] **(eu)** Venda rápida (popup do vendedor) em `/balcao`: cliente com documentos, venda e contrato numa tela só.
   - Com `?card=ID` (id do card do Frédy), já vem com o contato, o valor e os campos do card, e a venda fica ligada ao card.
@@ -96,6 +96,21 @@ No ar em https://painelgestaofredy.vercel.app (GitHub teixeirzkj/painelgestaofre
 - [x] **(eu)** Cartão de crédito da agência: fornecedor que só aceita cartão é pago com o cartão, à vista ou parcelado.
   - A conta do fornecedor fica quitada e o valor entra na fatura do mês certo, que vira conta a pagar no vencimento do cartão.
   - A compra fica fora do caixa até a fatura ser paga, e fora do DRE.
+
+## Importar vendas das operadoras (pedido de dezembro/2026)
+
+Plano e decisões: [docs/plano-importacao-operadoras.md](docs/plano-importacao-operadoras.md).
+
+- [x] **(eu)** *Vendas › Importar da operadora*: Orinter, BWT, FRT Operadora, FRT Consolidadora e Azul Viagens. A tela busca a reserva, abre a conferência com a venda pré-preenchida e salva pelo mesmo fluxo da nova venda. Não duplica e registra cada importação.
+- [x] **(eu)** Atalho pelo Monde: busca a venda que entrou no Monde pelo "Importar" da operadora, por número ou data, e grava com parcelas e baixas.
+- [x] **(eu)** Credenciais por operadora em *Configurações › Integrações* (só administrador, criptografadas, com "Testar conexão" e vínculo com o fornecedor que fatura). Operadora sem credencial mostra o e-mail pronto para pedir.
+- [x] **(eu)** Conector Infotravel (Orinter, BWT, FRT Operadora): login e consulta pelo número da reserva, pela documentação pública.
+- [ ] **(eu)** Infotravel: busca por data/localizador e conferência dos valores com uma reserva real, depois que a Infotera liberar a referência Backoffice e a homologação.
+- [ ] **(eu)** Wooba API Sales, Genius e Azul Viagens: implementar quando chegarem as especificações (conectores já preparados).
+- [ ] **(você)** Agência: pedir as credenciais às operadoras ([docs/como-pedir-credenciais-operadoras.md](docs/como-pedir-credenciais-operadoras.md)) e conectar o Monde para usar o atalho.
+- [ ] **(você)** Dono do sistema: parceria/backoffice na Infotera e na Wooba, e documentação da FRT (Genius) e da Azul ([docs/operadoras-parcerias-dono-do-sistema.md](docs/operadoras-parcerias-dono-do-sistema.md)).
+- [ ] **(você/eu)** Decidir o IP fixo de saída, se Infotravel/Wooba exigirem (o Cloudflare Workers não tem IP fixo).
+- [ ] **(eu)** Publicar: só depois da sua confirmação (migração `20261203120000_importacao_operadoras`, só tabelas novas).
 
 ## Fase 5 — Pagamentos e bancos
 

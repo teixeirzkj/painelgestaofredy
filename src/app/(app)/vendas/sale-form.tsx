@@ -300,6 +300,7 @@ export function SaleForm({
   fredyCardId,
   balcaoFlowId,
   afterSaveHref,
+  importRef,
 }: {
   initial: SaleFormInitial;
   suppliers: { id: string; name: string; category?: string }[];
@@ -316,6 +317,8 @@ export function SaleForm({
   balcaoFlowId?: string | null;
   /** para onde ir depois de salvar; ":id" vira o id da venda */
   afterSaveHref?: string;
+  /** venda conferida a partir de uma reserva de operadora (op:<OPERADORA>:<id>): grava a origem e não duplica */
+  importRef?: string | null;
 }) {
   const router = useRouter();
   const { run, busy } = useAction();
@@ -348,7 +351,11 @@ export function SaleForm({
   const [commission, setCommission] = useState(initial.commission);
   const [payments, setPayments] = useState<Payment[]>(initial.payments);
   const [planTouched, setPlanTouched] = useState(editing);
-  const [gen, setGen] = useState({ method: "PIX", entryCents: 0, installments: 1, firstDue: initial.saleDate });
+  // reserva importada costuma ter data de venda no passado: a 1ª parcela sugerida não nasce vencida
+  const [gen, setGen] = useState(() => {
+    const today = todayIso();
+    return { method: "PIX", entryCents: 0, installments: 1, firstDue: importRef && initial.saleDate < today ? today : initial.saleDate };
+  });
   const [passengers, setPassengers] = useState<Passenger[]>(initial.passengers.map((p) => ({ ...p, uid: newKey() })));
   const [people, setPeople] = useState<ClientRef[]>(initial.people ?? []);
   const [payerModal, setPayerModal] = useState(false);
@@ -528,7 +535,7 @@ export function SaleForm({
       passengers: passengers.filter((p) => p.name.trim()).map(({ uid: _u, ...p }) => ({ ...p, clientId: p.clientId || null })),
       confirm,
     };
-    const r = await run(() => (editing ? updateSaleAction(initial.id!, payload) : createSaleAction(payload, { fredyCardId, balcaoFlowId })), {
+    const r = await run(() => (editing ? updateSaleAction(initial.id!, payload) : createSaleAction(payload, { fredyCardId, balcaoFlowId, importRef })), {
       refresh: false,
       onSuccess: (d) => {
         if (d.warnings?.length) setTimeout(() => alert(`Venda salva. Atenção:\n\n${d.warnings.join("\n\n")}`), 50);
@@ -582,7 +589,7 @@ export function SaleForm({
   return (
     <div className="grid gap-6 pb-24 xl:grid-cols-[1fr_360px]">
       <div className="space-y-6">
-        {isDraft && <AiImport onApply={applyExtraction} />}
+        {isDraft && !importRef && <AiImport onApply={applyExtraction} />}
         <Section icon={Users} step={1} title="Cliente e viagem" description="Quem compra, para onde e quando.">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="sm:col-span-2 lg:col-span-4">

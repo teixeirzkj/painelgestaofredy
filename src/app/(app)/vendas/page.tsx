@@ -50,7 +50,18 @@ export default async function SalesPage({ searchParams }: { searchParams: Search
       <PageHeader
         title="Vendas"
         description={can(ctx, "sales.view_all") ? "Vendas da agência, com situação financeira e de contrato." : "Suas vendas, com situação financeira e de contrato."}
-        actions={mondeAllowed ? <MondeSalesButton monde={await getMonde(ctx)} /> : undefined}
+        actions={
+          can(ctx, "sales.create") || mondeAllowed ? (
+            <div className="flex flex-wrap gap-2">
+              {can(ctx, "sales.create") && (
+                <LinkButton href="/vendas/importar" variant="outline">
+                  <ArrowDownToLine className="h-4 w-4" /> Importar da operadora
+                </LinkButton>
+              )}
+              {mondeAllowed && <MondeSalesButton monde={await getMonde(ctx)} />}
+            </div>
+          ) : undefined
+        }
       />
 
       <section aria-label="Resumo" className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
