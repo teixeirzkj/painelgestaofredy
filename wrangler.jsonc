@@ -22,14 +22,19 @@
 		{
 			"binding": "NEXT_INC_CACHE_R2_BUCKET",
 			"bucket_name": "painelgestaofredy-opennext-cache"
+		},
+		{
+			// anexos/documentos/logos (STORAGE_DRIVER=r2), privado
+			"binding": "FILES_BUCKET",
+			"bucket_name": "painelgestaofredy-arquivos"
 		}
 	],
 	// Mesmos horários do vercel.json (UTC): automações 10h, monitor de voos 9h
 	"triggers": { "crons": ["0 10 * * *", "0 9 * * *"] },
-	// STORAGE_DRIVER: arquivos no PostgreSQL (na Vercel era o padrão automático)
+	// STORAGE_DRIVER: arquivos novos no R2 (FILES_BUCKET); os antigos da Vercel continuam lidos do PostgreSQL
 	// APP_URL: endereço público (domínio principal) usado nos webhooks do Frédy/Monde/ZapSign (na Vercel vinha de VERCEL_PROJECT_PRODUCTION_URL)
 	"vars": {
-		"STORAGE_DRIVER": "database",
+		"STORAGE_DRIVER": "r2",
 		"APP_URL": "https://gestao.teteatete.com.br"
 	},
 	"observability": { "enabled": true }
