@@ -13,13 +13,16 @@ export const metadata = { title: "Automações" };
 export default async function AutomationsPage({ searchParams }: { searchParams: SearchParams }) {
   const ctx = await requirePageContext("automations.manage");
   const sp = await searchParams;
-  const [automations, events, company] = await Promise.all([
+  const [automations, events, company, fredy] = await Promise.all([
     listAutomationSettings(ctx),
     listEvents(ctx, { page: int(sp, "pagina") }),
     prisma.company.findUniqueOrThrow({ where: { id: ctx.companyId }, select: { webhookUrl: true, apiKeyHash: true } }),
+    prisma.fredyIntegration.findUnique({ where: { companyId: ctx.companyId }, select: { status: true, syncBack: true } }),
   ]);
   const groups = [...new Set(automations.map((a) => a.group))];
-  const hasDestination = !!company.webhookUrl || !!company.apiKeyHash;
+  // A conexão com o Frédy CRM (Configurações › Integrações › Frédy) também é destino dos eventos (FredyCrmAdapter).
+  const fredyConnected = !!fredy && fredy.status !== "DESCONECTADA" && fredy.syncBack;
+  const hasDestination = !!company.webhookUrl || !!company.apiKeyHash || fredyConnected;
 
   return (
     <>
