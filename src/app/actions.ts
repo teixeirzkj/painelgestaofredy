@@ -149,6 +149,8 @@ export const archiveSupplierAction = async (id: string) => act((ctx) => registry
 // ------------------------------ Financeiro ------------------------------
 type Kind = "receivable" | "payable";
 export const getEntryAction = async (kind: Kind, id: string) => act((ctx) => finance.getEntry(ctx, kind, id));
+/** Só leitura: não revalida a página (o painel de detalhe abre sem recarregar o fluxo). */
+export const cashflowDetailAction = async (input: unknown) => toResult(async () => finance.cashflowDetail(await requireContext(), input));
 export const createReceivableAction = async (input: unknown) => act((ctx) => finance.createManualReceivable(ctx, input), "Conta a receber criada.");
 export const createPayableAction = async (input: unknown) => act((ctx) => finance.createManualPayable(ctx, input), "Conta a pagar criada.");
 export const updateEntryAction = async (kind: Kind, id: string, input: unknown) => act((ctx) => finance.updateEntry(ctx, kind, id, input), "Lançamento atualizado.");

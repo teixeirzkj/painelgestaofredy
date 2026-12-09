@@ -1,4 +1,5 @@
 import { prisma, type Tx, Prisma } from "../db";
+import { z } from "zod";
 import { assertCan, can, today, type Ctx } from "../context";
 import { AppError } from "../errors";
 import { audit } from "../audit";
@@ -10,9 +11,10 @@ import {
   manualReceivableSchema,
   settlementSchema,
   transferSchema,
+  isoDate,
 } from "./schemas";
 import { displayStatus, entryStatus, settlementPrincipal } from "@/lib/finance";
-import { addDays, addMonths, startOfMonth, startOfWeek } from "@/lib/dates";
+import { addDays, addMonths, endOfMonth, formatDate, startOfMonth, startOfWeek } from "@/lib/dates";
 import { splitInstallments, sum } from "@/lib/money";
 import { newKey } from "@/lib/utils";
 import { clientContact, emitEvent } from "./automations";
@@ -22,7 +24,7 @@ import { assertPayableCategory, categoryMap } from "./admin";
 import { textContains, entryDelegate } from "./query";
 import { applyCardCharge, reverseCardCharge, getCardBillsFor, CARD_BILL_CATEGORY } from "./cards";
 import { cardBillScheduleFrom } from "@/lib/card-bills";
-import { ATTACHMENT_KINDS, CLIENT_DOC_KINDS, PAYABLE_CATEGORIES, RECEIVABLE_CATEGORIES } from "@/lib/constants";
+import { ATTACHMENT_KINDS, CLIENT_DOC_KINDS, PAYABLE_CATEGORIES, PAYMENT_METHODS, RECEIVABLE_CATEGORIES } from "@/lib/constants";
 import { clientScope } from "./registry";
 import { normalizeDocCode } from "@/lib/client-identity";
 
@@ -743,21 +745,46 @@ export type CashflowRow = {
   projectedBalance: number; // saldo projetado acumulado (realizado + previsto em aberto)
 };
 
+export type CashflowFilters = { from: string; to: string; granularity: CashflowGranularity; accountId?: string; category?: string };
+
+/** Colunas de movimento do fluxo (cada célula é a soma de lançamentos) e colunas de saldo (acumuladas). */
+export const CASHFLOW_MOVE_COLUMNS = ["plannedIn", "plannedOut", "realizedIn", "realizedOut"] as const;
+export const CASHFLOW_BALANCE_COLUMNS = ["realizedBalance", "projectedBalance"] as const;
+export type CashflowMoveColumn = (typeof CASHFLOW_MOVE_COLUMNS)[number];
+export type CashflowColumn = CashflowMoveColumn | (typeof CASHFLOW_BALANCE_COLUMNS)[number];
+
 function bucketOf(date: string, g: CashflowGranularity) {
   if (g === "dia") return date;
   if (g === "semana") return startOfWeek(date);
   return startOfMonth(date);
 }
 
+function nextBucket(cur: string, g: CashflowGranularity) {
+  return g === "dia" ? addDays(cur, 1) : g === "semana" ? addDays(cur, 7) : addMonths(cur, 1);
+}
+
+/** Último dia do período que começa em `start` (sem recortar pelo filtro). */
+function bucketEnd(start: string, g: CashflowGranularity) {
+  return g === "dia" ? start : g === "semana" ? addDays(start, 6) : endOfMonth(start);
+}
+
+/** Um movimento que compõe uma célula do fluxo. A tabela soma estes movimentos e o detalhe os lista: a mesma regra serve aos dois. */
+type FlowMove = {
+  bucket: string;
+  column: CashflowMoveColumn;
+  amountCents: number;
+  source: "baixa" | "aberto" | "transferencia";
+  id: string; // id da baixa, do lançamento (receivable/payable) ou da transferência
+  entryKind: EntryKind | null; // para lançamentos em aberto
+  dueDate: string | null; // vencimento original do lançamento em aberto
+};
+
 /**
- * Fluxo de caixa. Valores PREVISTOS consideram apenas o saldo ainda em aberto de cada
+ * Carrega os movimentos do fluxo de caixa. Valores PREVISTOS consideram apenas o saldo ainda em aberto de cada
  * lançamento (nunca o valor original), para não somar duas vezes o que já foi realizado.
  * Transferências entre contas só afetam o fluxo quando filtrado por conta.
  */
-export async function cashflow(
-  ctx: Ctx,
-  opts: { from: string; to: string; granularity: CashflowGranularity; accountId?: string; category?: string },
-) {
+async function loadCashflow(ctx: Ctx, opts: CashflowFilters) {
   assertCan(ctx, "finance.view");
   const { from, to, granularity: g, accountId, category } = opts;
   const t = today(ctx);
@@ -767,10 +794,8 @@ export async function cashflow(
   const accIds = accounts.map((a) => a.id);
   const initial = sum(accounts.map((a) => a.initialBalanceCents));
   const before = await accountBalances(ctx.companyId, addDays(from, -1));
+  // transferências internas se anulam quando consideramos todas as contas
   let openingBalance = initial + sum(accIds.map((id) => before.get(id) ?? 0));
-  if (!accountId) {
-    // transferências internas se anulam quando consideramos todas as contas
-  }
 
   const settlementWhere: Prisma.SettlementWhereInput = {
     companyId: ctx.companyId,
@@ -780,34 +805,32 @@ export async function cashflow(
     ...(accountId ? { accountId } : { account: { type: { not: "CARTAO_CREDITO" } } }),
     ...(category ? { OR: [{ receivable: { category } }, { payable: { category } }] } : {}),
   };
+  const openSelect = { id: true, dueDate: true, amountCents: true, settledCents: true } as const;
   const [settlements, openRec, openPay, transfers] = await Promise.all([
-    prisma.settlement.findMany({ where: settlementWhere, select: { date: true, kind: true, amountCents: true } }),
+    prisma.settlement.findMany({ where: settlementWhere, select: { id: true, date: true, kind: true, amountCents: true } }),
     accountId
       ? Promise.resolve([])
       : prisma.receivable.findMany({
           where: { companyId: ctx.companyId, status: { in: ["PENDENTE", "PARCIAL"] }, dueDate: { lte: to }, ...(category ? { category } : {}) },
-          select: { dueDate: true, amountCents: true, settledCents: true },
+          select: openSelect,
         }),
     accountId
       ? Promise.resolve([])
       : prisma.payable.findMany({
           where: { companyId: ctx.companyId, status: { in: ["PENDENTE", "PARCIAL"] }, dueDate: { lte: to }, ...(category ? { category } : {}) },
-          select: { dueDate: true, amountCents: true, settledCents: true },
+          select: openSelect,
         }),
     accountId && !category
       ? prisma.transfer.findMany({
           where: { companyId: ctx.companyId, reversedAt: null, date: { gte: from, lte: to }, OR: [{ fromAccountId: accountId }, { toAccountId: accountId }] },
+          select: { id: true, date: true, toAccountId: true, amountCents: true },
         })
       : Promise.resolve([]),
   ]);
   if (category) openingBalance = 0; // por categoria, mostramos apenas o movimento
 
-  const rows = new Map<string, CashflowRow>();
-  let cur = bucketOf(from, g);
-  while (cur <= to) {
-    rows.set(cur, { key: cur, start: cur, plannedIn: 0, plannedOut: 0, realizedIn: 0, realizedOut: 0, realizedBalance: 0, projectedBalance: 0 });
-    cur = g === "dia" ? addDays(cur, 1) : g === "semana" ? addDays(cur, 7) : addMonths(cur, 1);
-  }
+  const keys: string[] = [];
+  for (let cur = bucketOf(from, g); cur <= to; cur = nextBucket(cur, g)) keys.push(cur);
   const firstKey = bucketOf(from, g);
   // Atrasados (vencidos antes do período e ainda em aberto) entram no primeiro período como previstos,
   // e previsões vencidas no passado são reprojetadas para "hoje" se hoje estiver no período.
@@ -816,19 +839,25 @@ export async function cashflow(
     if (due < t && t >= from && t <= to) return bucketOf(t, g);
     return bucketOf(due, g);
   };
-  for (const r of openRec) rows.get(plannedKey(r.dueDate))!.plannedIn += r.amountCents - r.settledCents;
-  for (const p of openPay) rows.get(plannedKey(p.dueDate))!.plannedOut += p.amountCents - p.settledCents;
-  for (const s of settlements) {
-    const row = rows.get(bucketOf(s.date, g))!;
-    if (s.kind === "RECEBIMENTO") row.realizedIn += s.amountCents;
-    else row.realizedOut += s.amountCents;
-  }
-  for (const tr of transfers) {
-    const row = rows.get(bucketOf(tr.date, g))!;
-    if (tr.toAccountId === accountId) row.realizedIn += tr.amountCents;
-    else row.realizedOut += tr.amountCents;
-  }
 
+  const moves: FlowMove[] = [];
+  for (const r of openRec)
+    moves.push({ bucket: plannedKey(r.dueDate), column: "plannedIn", amountCents: r.amountCents - r.settledCents, source: "aberto", id: r.id, entryKind: "receivable", dueDate: r.dueDate });
+  for (const p of openPay)
+    moves.push({ bucket: plannedKey(p.dueDate), column: "plannedOut", amountCents: p.amountCents - p.settledCents, source: "aberto", id: p.id, entryKind: "payable", dueDate: p.dueDate });
+  for (const s of settlements)
+    moves.push({ bucket: bucketOf(s.date, g), column: s.kind === "RECEBIMENTO" ? "realizedIn" : "realizedOut", amountCents: s.amountCents, source: "baixa", id: s.id, entryKind: null, dueDate: null });
+  for (const tr of transfers)
+    moves.push({ bucket: bucketOf(tr.date, g), column: tr.toAccountId === accountId ? "realizedIn" : "realizedOut", amountCents: tr.amountCents, source: "transferencia", id: tr.id, entryKind: null, dueDate: null });
+
+  return { openingBalance, keys, moves, today: t };
+}
+
+function cashflowRows(openingBalance: number, keys: string[], moves: FlowMove[]) {
+  const rows = new Map<string, CashflowRow>(
+    keys.map((k) => [k, { key: k, start: k, plannedIn: 0, plannedOut: 0, realizedIn: 0, realizedOut: 0, realizedBalance: 0, projectedBalance: 0 }]),
+  );
+  for (const m of moves) rows.get(m.bucket)![m.column] += m.amountCents;
   let realized = openingBalance;
   let projected = openingBalance;
   const list = [...rows.values()];
@@ -838,6 +867,13 @@ export async function cashflow(
     row.realizedBalance = realized;
     row.projectedBalance = projected;
   }
+  return { list, realized, projected };
+}
+
+/** Fluxo de caixa por período (dia, semana ou mês). */
+export async function cashflow(ctx: Ctx, opts: CashflowFilters) {
+  const { openingBalance, keys, moves } = await loadCashflow(ctx, opts);
+  const { list, realized, projected } = cashflowRows(openingBalance, keys, moves);
   return {
     openingBalance,
     rows: list,
@@ -849,9 +885,232 @@ export async function cashflow(
     },
     realizedBalance: realized,
     projectedBalance: projected,
-    byAccount: !!accountId,
+    byAccount: !!opts.accountId,
     canManage: can(ctx, "finance.manage"),
   };
+}
+
+const cashflowDetailSchema = z.object({
+  from: isoDate,
+  to: isoDate,
+  granularity: z.enum(["dia", "semana", "mes"]),
+  accountId: z.string().max(100).optional().nullable().transform((v) => v || undefined),
+  category: z.string().max(100).optional().nullable().transform((v) => v || undefined),
+  bucket: z.string().optional().nullable().transform((v) => v || null), // null = período inteiro (linha de totais)
+  column: z.enum([...CASHFLOW_MOVE_COLUMNS, ...CASHFLOW_BALANCE_COLUMNS]),
+});
+
+export type CashflowDetailItem = {
+  key: string;
+  source: FlowMove["source"];
+  entryKind: EntryKind | null;
+  entryId: string | null;
+  description: string;
+  counterparty: string | null;
+  sale: { id: string; code: string } | null;
+  category: string | null;
+  account: string | null;
+  method: string | null;
+  dueDate: string | null;
+  paidDate: string | null;
+  status: string; // PENDENTE | PARCIAL | PAGO | VENCIDO | CANCELADO | TRANSFERENCIA
+  installment: string | null;
+  amountCents: number; // valor que entra na célula
+  originalCents: number | null; // valor original do lançamento, quando diferente
+  interestCents: number;
+  discountCents: number;
+  note: string | null;
+};
+
+/** Até quantos lançamentos o detalhe lista (o total sempre considera todos). */
+export const CASHFLOW_DETAIL_LIMIT = 1000;
+
+/**
+ * Composição de um valor da tabela do fluxo de caixa: os lançamentos (baixas, saldos em aberto e transferências)
+ * que formam a célula clicada, com os mesmos filtros da tela. O total é a soma exata dos mesmos movimentos que a tabela usa.
+ * Para colunas de saldo, devolve a composição do saldo acumulado (saldo inicial + movimentos até o período).
+ */
+export async function cashflowDetail(ctx: Ctx, raw: unknown) {
+  const d = cashflowDetailSchema.parse(raw);
+  if (d.to < d.from) throw new AppError("Período inválido.");
+  const opts: CashflowFilters = { from: d.from, to: d.to, granularity: d.granularity, accountId: d.accountId, category: d.category };
+  const { openingBalance, keys, moves, today: t } = await loadCashflow(ctx, opts);
+  if (d.bucket && !keys.includes(d.bucket)) throw new AppError("Período inválido.");
+  const periodFrom = d.bucket ? (d.bucket < d.from ? d.from : d.bucket) : d.from;
+  const periodToRaw = d.bucket ? bucketEnd(d.bucket, d.granularity) : d.to;
+  const periodTo = periodToRaw > d.to ? d.to : periodToRaw;
+  const base = { column: d.column, bucket: d.bucket, periodFrom, periodTo, granularity: d.granularity };
+
+  if (d.column === "realizedBalance" || d.column === "projectedBalance") {
+    const { list } = cashflowRows(openingBalance, keys, moves);
+    const upTo = d.bucket ?? keys[keys.length - 1];
+    const periods = list.filter((r) => r.key <= upTo);
+    const tot = (k: CashflowMoveColumn) => sum(periods.map((r) => r[k]));
+    const last = periods[periods.length - 1];
+    return {
+      ...base,
+      kind: "saldo" as const,
+      totalCents: last ? last[d.column] : openingBalance,
+      items: [] as CashflowDetailItem[],
+      count: 0,
+      truncated: false,
+      balance: {
+        openingBalance,
+        realizedIn: tot("realizedIn"),
+        realizedOut: tot("realizedOut"),
+        plannedIn: d.column === "projectedBalance" ? tot("plannedIn") : 0,
+        plannedOut: d.column === "projectedBalance" ? tot("plannedOut") : 0,
+        periods: periods.map((r) => ({
+          key: r.key,
+          realizedIn: r.realizedIn,
+          realizedOut: r.realizedOut,
+          plannedIn: d.column === "projectedBalance" ? r.plannedIn : 0,
+          plannedOut: d.column === "projectedBalance" ? r.plannedOut : 0,
+          balance: r[d.column],
+        })),
+      },
+    };
+  }
+
+  const picked = moves.filter((m) => m.column === d.column && (!d.bucket || m.bucket === d.bucket));
+  const totalCents = sum(picked.map((m) => m.amountCents));
+  const ordered = [...picked].sort((a, b) => a.bucket.localeCompare(b.bucket) || b.amountCents - a.amountCents);
+  const shown = ordered.slice(0, CASHFLOW_DETAIL_LIMIT);
+  const items = await describeFlowMoves(ctx, shown, { from: d.from, today: t });
+  items.sort((a, b) => (a.paidDate ?? a.dueDate ?? "").localeCompare(b.paidDate ?? b.dueDate ?? "") || b.amountCents - a.amountCents || a.description.localeCompare(b.description));
+  return { ...base, kind: "lancamentos" as const, totalCents, items, count: picked.length, truncated: picked.length > shown.length, balance: null };
+}
+
+/** Busca descrição, cliente/fornecedor, venda, categoria, conta e status de cada movimento (sempre dentro da agência). */
+async function describeFlowMoves(ctx: Ctx, moves: FlowMove[], o: { from: string; today: string }): Promise<CashflowDetailItem[]> {
+  const ids = (src: FlowMove["source"], kind?: EntryKind) => moves.filter((m) => m.source === src && (!kind || m.entryKind === kind)).map((m) => m.id);
+  const settlementIds = ids("baixa");
+  const recIds = ids("aberto", "receivable");
+  const payIds = ids("aberto", "payable");
+  const transferIds = ids("transferencia");
+  const companyId = ctx.companyId;
+  const recInclude = { client: { select: { name: true } }, supplier: { select: { name: true } }, sale: { select: { id: true, code: true } } } as const;
+  const payInclude = {
+    supplier: { select: { name: true } },
+    client: { select: { name: true } },
+    sale: { select: { id: true, code: true } },
+    commission: { select: { seller: { select: { name: true } } } },
+  } as const;
+  const [settlements, recs, pays, transfers, cats] = await Promise.all([
+    settlementIds.length
+      ? prisma.settlement.findMany({
+          where: { companyId, id: { in: settlementIds } },
+          include: { account: { select: { name: true } }, receivable: { include: recInclude }, payable: { include: payInclude } },
+        })
+      : Promise.resolve([]),
+    recIds.length ? prisma.receivable.findMany({ where: { companyId, id: { in: recIds } }, include: recInclude }) : Promise.resolve([]),
+    payIds.length ? prisma.payable.findMany({ where: { companyId, id: { in: payIds } }, include: payInclude }) : Promise.resolve([]),
+    transferIds.length
+      ? prisma.transfer.findMany({ where: { companyId, id: { in: transferIds } }, include: { fromAccount: { select: { name: true } }, toAccount: { select: { name: true } } } })
+      : Promise.resolve([]),
+    payIds.length || settlementIds.length ? categoryMap(companyId) : Promise.resolve(new Map<string, { name: string }>()),
+  ]);
+  const byId = <T extends { id: string }>(rows: T[]) => new Map(rows.map((r) => [r.id, r]));
+  const sMap = byId(settlements);
+  const rMap = byId(recs);
+  const pMap = byId(pays);
+  const tMap = byId(transfers);
+
+  type Rec = (typeof recs)[number];
+  type Pay = (typeof pays)[number];
+  const catLabel = (kind: EntryKind, code: string) => (kind === "receivable" ? RECEIVABLE_CATEGORIES.label(code) : (cats.get(code)?.name ?? PAYABLE_CATEGORIES.label(code)));
+  const party = (kind: EntryKind, e: Rec | Pay) =>
+    kind === "receivable"
+      ? ((e as Rec).client?.name ?? (e as Rec).supplier?.name ?? null)
+      : ((e as Pay).supplier?.name ?? (e as Pay).client?.name ?? (e as Pay).commission?.seller?.name ?? null);
+  const entryFields = (kind: EntryKind, e: Rec | Pay) => ({
+    entryKind: kind,
+    entryId: e.id,
+    description: e.description,
+    counterparty: party(kind, e),
+    sale: e.sale ? { id: e.sale.id, code: e.sale.code } : null,
+    category: catLabel(kind, e.category),
+    dueDate: e.dueDate,
+    status: displayStatus(e.status, e.dueDate, o.today),
+    installment: e.installmentNumber && e.installmentCount && e.installmentCount > 1 ? `${e.installmentNumber}/${e.installmentCount}` : null,
+  });
+
+  const out: CashflowDetailItem[] = [];
+  for (const m of moves) {
+    if (m.source === "baixa") {
+      const s = sMap.get(m.id);
+      if (!s) continue;
+      const kind: EntryKind = s.receivableId ? "receivable" : "payable";
+      const e = (s.receivable ?? s.payable) as Rec | Pay | null;
+      const base = e
+        ? entryFields(kind, e)
+        : { entryKind: null, entryId: null, description: s.notes || "Baixa", counterparty: null, sale: null, category: null, dueDate: null, status: "PAGO", installment: null };
+      out.push({
+        ...base,
+        key: `s:${s.id}`,
+        source: "baixa",
+        account: s.account.name,
+        method: PAYMENT_METHODS.label(s.method ?? e?.method ?? null),
+        paidDate: s.date,
+        amountCents: m.amountCents,
+        originalCents: e && e.amountCents !== m.amountCents ? e.amountCents : null,
+        interestCents: s.interestCents,
+        discountCents: s.discountCents,
+        note: s.notes && e ? s.notes : null,
+      });
+    } else if (m.source === "aberto") {
+      const kind = m.entryKind!;
+      const e = kind === "receivable" ? rMap.get(m.id) : pMap.get(m.id);
+      if (!e) continue;
+      const due = m.dueDate ?? e.dueDate;
+      const note =
+        due < o.from
+          ? `Vencido em ${formatDate(due)} (antes do período): entra no primeiro período.`
+          : due < o.today
+            ? `Vencido em ${formatDate(due)}: previsto para hoje.`
+            : e.settledCents > 0
+              ? "Parte já foi baixada: entra só o saldo em aberto."
+              : null;
+      out.push({
+        ...entryFields(kind, e),
+        key: `${kind === "receivable" ? "r" : "p"}:${e.id}`,
+        source: "aberto",
+        account: null,
+        method: e.method ? PAYMENT_METHODS.label(e.method) : null,
+        paidDate: null,
+        amountCents: m.amountCents,
+        originalCents: e.amountCents !== m.amountCents ? e.amountCents : null,
+        interestCents: 0,
+        discountCents: 0,
+        note,
+      });
+    } else {
+      const tr = tMap.get(m.id);
+      if (!tr) continue;
+      out.push({
+        key: `t:${tr.id}`,
+        source: "transferencia",
+        entryKind: null,
+        entryId: null,
+        description: tr.description || "Transferência entre contas",
+        counterparty: null,
+        sale: null,
+        category: "Transferência",
+        account: `${tr.fromAccount.name} → ${tr.toAccount.name}`,
+        method: null,
+        dueDate: null,
+        paidDate: tr.date,
+        status: "TRANSFERENCIA",
+        installment: null,
+        amountCents: m.amountCents,
+        originalCents: null,
+        interestCents: 0,
+        discountCents: 0,
+        note: null,
+      });
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------

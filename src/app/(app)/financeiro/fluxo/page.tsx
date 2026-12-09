@@ -1,13 +1,13 @@
 import { requirePageContext } from "@/server/auth";
 import { today } from "@/server/context";
 import { cashflow, listAccounts, type CashflowGranularity } from "@/server/services/finance";
-import { Card, CardHeader, Stat, Table, Td, Th } from "@/components/ui";
+import { Card, CardHeader, Stat } from "@/components/ui";
+import { CashflowTable } from "./cashflow-table";
 import { FilterForm, FilterSelect } from "@/components/filter-form";
 import { formatBRL } from "@/lib/money";
-import { addDays, addMonths, endOfMonth, formatDate, isIsoDate, monthLabel, startOfMonth } from "@/lib/dates";
+import { addDays, addMonths, endOfMonth, formatDate, isIsoDate, startOfMonth } from "@/lib/dates";
 import { PAYABLE_CATEGORIES, RECEIVABLE_CATEGORIES } from "@/lib/constants";
 import { str, type SearchParams } from "@/lib/params";
-import { cn } from "@/lib/utils";
 
 export const metadata = { title: "Fluxo de caixa" };
 
@@ -23,7 +23,6 @@ export default async function CashflowPage({ searchParams }: { searchParams: Sea
   const accountId = str(sp, "conta");
   const category = str(sp, "categoria");
   const [data, accounts] = await Promise.all([cashflow(ctx, { from, to, granularity: g, accountId, category }), listAccounts(ctx, { includeInactive: true })]);
-  const label = (k: string) => (g === "mes" ? monthLabel(k.slice(0, 7)) : g === "semana" ? `Semana de ${formatDate(k)}` : formatDate(k));
 
   return (
     <>
@@ -70,37 +69,18 @@ export default async function CashflowPage({ searchParams }: { searchParams: Sea
               : "Realizado = baixas efetivas. Previsto = saldo ainda em aberto pelo vencimento (atrasados aparecem no período atual)."
           }
         />
-        <Table>
-          <thead>
-            <tr>
-              <Th>Período</Th>
-              <Th align="right">Entradas previstas</Th>
-              <Th align="right">Saídas previstas</Th>
-              <Th align="right">Entradas realizadas</Th>
-              <Th align="right">Saídas realizadas</Th>
-              <Th align="right">Saldo realizado</Th>
-              <Th align="right">Saldo projetado</Th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.rows.map((r) => {
-              const current = r.start <= t && (g === "dia" ? r.start === t : g === "semana" ? addDays(r.start, 6) >= t : r.start.slice(0, 7) === t.slice(0, 7));
-              return (
-                <tr key={r.key} className={cn(current && "bg-brand-50/50")}>
-                  <Td className="whitespace-nowrap font-medium">
-                    {label(r.start)} {current && <span className="ml-1 text-xs font-normal text-brand-600">(atual)</span>}
-                  </Td>
-                  <Td align="right" className="text-slate-500">{r.plannedIn ? formatBRL(r.plannedIn) : "—"}</Td>
-                  <Td align="right" className="text-slate-500">{r.plannedOut ? formatBRL(r.plannedOut) : "—"}</Td>
-                  <Td align="right" className="text-success">{r.realizedIn ? formatBRL(r.realizedIn) : "—"}</Td>
-                  <Td align="right" className="text-danger">{r.realizedOut ? formatBRL(r.realizedOut) : "—"}</Td>
-                  <Td align="right" className={cn("font-medium", r.realizedBalance < 0 && "text-danger")}>{r.start <= t ? formatBRL(r.realizedBalance) : "—"}</Td>
-                  <Td align="right" className={cn("font-semibold", r.projectedBalance < 0 && "text-danger")}>{formatBRL(r.projectedBalance)}</Td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </Table>
+        <CashflowTable
+          rows={data.rows}
+          totals={data.totals}
+          realizedBalance={data.realizedBalance}
+          projectedBalance={data.projectedBalance}
+          filters={{ from, to, granularity: g, accountId, category }}
+          today={t}
+          context={[
+            accountId ? `Conta: ${accounts.find((a) => a.id === accountId)?.name ?? "selecionada"}` : "Todas as contas",
+            ...(category ? [`Categoria: ${(RECEIVABLE_CATEGORIES.values as readonly string[]).includes(category) ? RECEIVABLE_CATEGORIES.label(category) : PAYABLE_CATEGORIES.label(category)}`] : []),
+          ]}
+        />
       </Card>
     </>
   );
