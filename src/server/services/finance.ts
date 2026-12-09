@@ -10,6 +10,7 @@ import {
   manualPayableSchema,
   manualReceivableSchema,
   settlementSchema,
+  settlementDateSchema,
   transferSchema,
   isoDate,
 } from "./schemas";
@@ -180,7 +181,10 @@ export async function getEntry(ctx: Ctx, kind: EntryKind, id: string) {
   const include = {
     sale: { select: { id: true, code: true } },
     supplier: { select: { id: true, name: true } },
-    settlements: { orderBy: { date: "desc" as const }, include: { account: { select: { name: true } }, attachments: true } },
+    settlements: {
+      orderBy: { date: "desc" as const },
+      include: { account: { select: { name: true } }, attachments: true, statementLines: { where: { status: "CONCILIADO" }, select: { id: true, date: true } } },
+    },
     attachments: true,
     costCenter: { select: { id: true, name: true } },
   };
@@ -195,7 +199,12 @@ export async function getEntry(ctx: Ctx, kind: EntryKind, id: string) {
   const cardBills = await getCardBillsFor(prisma as unknown as Tx, ctx.companyId, entry.settlements);
   return {
     ...entry,
-    settlements: entry.settlements.map((s) => ({ ...s, cardBills: cardBills[s.id] ?? [] })),
+    settlements: entry.settlements.map(({ statementLines, ...s }) => ({
+      ...s,
+      cardBills: cardBills[s.id] ?? [],
+      /** Por que a data desta baixa não pode ser alterada (null = pode). */
+      dateLockReason: settlementDateLock(s, statementLines),
+    })),
     balanceCents: entry.amountCents - entry.settledCents,
     displayStatus: displayStatus(entry.status, entry.dueDate, today(ctx)),
   };
@@ -511,6 +520,49 @@ export async function reverseSettlement(ctx: Ctx, settlementId: string, reason: 
       if (changed.count && s.payableId) await tx.payable.update({ where: { id: s.payableId }, data: { method: "BOLETO" } });
       if (changed.count) await audit(tx, ctx, "venda.fornecedor_cartao_estornado", "SaleItem", itemId, { settlementId: s.id, reason });
     }
+  });
+}
+
+/** Por que a data de uma baixa não pode ser alterada (null = pode). */
+function settlementDateLock(s: { reversedAt: Date | null; cardBillsJson: string | null }, reconciledLines: { date: string }[]) {
+  if (s.reversedAt) return "Esta baixa foi estornada.";
+  if (s.cardBillsJson)
+    return "Pagamento feito no cartão da agência: a data define em qual fatura a compra entra. Para mudar a data, estorne e lance de novo.";
+  if (reconciledLines.length)
+    return `Esta baixa já foi conciliada com o extrato bancário (linha de ${formatDate(reconciledLines[0].date)}). Para mudar a data, desfaça a conciliação em Financeiro > Conciliação.`;
+  return null;
+}
+
+/**
+ * Altera a data de uma baixa já registrada (ex.: a baixa ficou com a data de hoje, mas foi paga em outro dia),
+ * sem estornar e lançar de novo. Saldo das contas, extrato, fluxo de caixa realizado, DRE e relatórios leem
+ * a data da baixa, então passam a usar a nova data. Fica registrado na auditoria (de → para, quem, quando).
+ */
+export async function changeSettlementDate(ctx: Ctx, settlementId: string, raw: unknown) {
+  assertCan(ctx, "finance.manage");
+  const d = settlementDateSchema.parse(raw);
+  if (d.date > today(ctx)) throw new AppError("A data do pagamento não pode ser no futuro.", "VALIDATION", [{ field: "date", message: "A data não pode ser no futuro." }]);
+  if (d.date < "2000-01-01") throw new AppError("Data inválida.", "VALIDATION", [{ field: "date", message: "Data inválida." }]);
+  return prisma.$transaction(async (tx) => {
+    const s = await tx.settlement.findFirst({
+      where: { id: settlementId, companyId: ctx.companyId },
+      include: { statementLines: { where: { status: "CONCILIADO" }, select: { date: true } } },
+    });
+    if (!s) throw new AppError("Baixa não encontrada.", "NOT_FOUND");
+    const lock = settlementDateLock(s, s.statementLines);
+    if (lock) throw new AppError(lock, "CONFLICT");
+    if (s.date === d.date) throw new AppError("A nova data é igual à data atual da baixa.", "VALIDATION", [{ field: "date", message: "Escolha uma data diferente da atual." }]);
+    await tx.settlement.update({ where: { id: s.id }, data: { date: d.date } });
+    await audit(tx, ctx, "baixa.data_alterada", "Settlement", s.id, {
+      de: s.date,
+      para: d.date,
+      motivo: d.reason ?? null,
+      receivableId: s.receivableId,
+      payableId: s.payableId,
+      accountId: s.accountId,
+      amountCents: s.amountCents,
+    });
+    return { from: s.date, to: d.date };
   });
 }
 

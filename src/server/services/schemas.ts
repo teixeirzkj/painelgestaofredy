@@ -275,6 +275,12 @@ export const settlementSchema = z.object({
 }).refine((d) => d.cardStartInstallment <= d.cardInstallments, { message: "A parcela inicial não pode ser maior que o número de parcelas.", path: ["cardStartInstallment"] });
 export type SettlementInput = z.input<typeof settlementSchema>;
 
+/** Alterar a data de uma baixa já registrada (paga em outro dia). */
+export const settlementDateSchema = z.object({
+  date: isoDate,
+  reason: optText(300),
+});
+
 export const accountSchema = z.object({
   name: z.string().trim().min(2).max(80),
   type: z.enum(ACCOUNT_TYPES.values),

@@ -3,13 +3,14 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
-import { Plus, Undo2, Paperclip, Upload, Pencil, Ban, ExternalLink } from "lucide-react";
+import { Plus, Undo2, Paperclip, Upload, Pencil, Ban, ExternalLink, CalendarDays } from "lucide-react";
 import { Badge, Button, Field, Input, Select, Skeleton, Textarea } from "@/components/ui";
 import { ConfirmDialog, Drawer, Modal, MoneyInput } from "@/components/ui/client";
 import { EntryStatusBadge } from "@/components/status";
 import { useAction, issuesToMap } from "@/components/use-action";
 import {
   cancelEntryAction,
+  changeSettlementDateAction,
   createPayableAction,
   createReceivableAction,
   getEntryAction,
@@ -21,7 +22,7 @@ import {
 import { formatBRL, settlementPrincipalSafe } from "./helpers";
 import { formatDate, formatDateTime } from "@/lib/dates";
 import { PAYABLE_CATEGORIES, PAYMENT_METHODS, RECEIVABLE_CATEGORIES } from "@/lib/constants";
-import { todayIn } from "@/lib/dates";
+import { addDays, todayIn } from "@/lib/dates";
 import { addBillMonths, billMonthForDueDate, billMonthLabel, billMonthOf, cardPlan, oldPurchaseFirstBillMonth } from "@/lib/card-bills";
 
 type Kind = "receivable" | "payable";
@@ -176,6 +177,7 @@ function EntryDetails({
 }) {
   const { run } = useAction();
   const [reverse, setReverse] = useState<string | null>(null);
+  const [editingDate, setEditingDate] = useState<string | null>(null);
   const [cancel, setCancel] = useState(false);
   const [linking, setLinking] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -311,7 +313,7 @@ function EntryDetails({
         ) : (
           <ul className="divide-y divide-line rounded-lg border border-line">
             {entry.settlements.map((s) => (
-              <li key={s.id} className={`flex items-start justify-between gap-3 p-3 ${s.reversedAt ? "bg-slate-50 text-muted" : ""}`}>
+              <li key={s.id} className={`flex flex-wrap items-start justify-between gap-3 p-3 ${s.reversedAt ? "bg-slate-50 text-muted" : ""}`}>
                 <div>
                   <p className={`font-medium tabular ${s.reversedAt ? "line-through" : ""}`}>{formatBRL(s.amountCents)}</p>
                   <p className="text-xs text-muted">
@@ -338,10 +340,23 @@ function EntryDetails({
                   {s.reversedAt && <p className="text-xs text-danger">Estornado em {formatDateTime(s.reversedAt)} — {s.reversalReason}</p>}
                   {s.notes && <p className="text-xs">{s.notes}</p>}
                 </div>
-                {canManage && !s.reversedAt && (
-                  <Button variant="ghost" size="sm" onClick={() => setReverse(s.id)}>
-                    <Undo2 className="h-4 w-4" /> Estornar
-                  </Button>
+                {canManage && !s.reversedAt && editingDate !== s.id && (
+                  <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                    <Button variant="ghost" size="sm" onClick={() => setEditingDate(s.id)}>
+                      <CalendarDays className="h-4 w-4" /> Alterar data
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => setReverse(s.id)}>
+                      <Undo2 className="h-4 w-4" /> Estornar
+                    </Button>
+                  </div>
+                )}
+                {editingDate === s.id && (
+                  <SettlementDateEditor
+                    settlement={s}
+                    word={isRec ? "recebimento" : "pagamento"}
+                    onCancel={() => setEditingDate(null)}
+                    onDone={() => (setEditingDate(null), reload())}
+                  />
                 )}
               </li>
             ))}
@@ -416,6 +431,91 @@ function EntryDetails({
         }}
       />
     </div>
+  );
+}
+
+/** Datas mais antigas que isso pedem confirmação (quase sempre é ano digitado errado). */
+const OLD_DATE_DAYS = 180;
+
+/** Editor da data de uma baixa já registrada, dentro do histórico (sem estornar e lançar de novo). */
+function SettlementDateEditor({
+  settlement: s,
+  word,
+  onCancel,
+  onDone,
+}: {
+  settlement: Entry["settlements"][number];
+  word: string;
+  onCancel: () => void;
+  onDone: () => void;
+}) {
+  const { run, busy } = useAction();
+  const [date, setDate] = useState(s.date);
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const t = today();
+  const future = !!date && date > t;
+  const old = !!date && !future && date < addDays(t, -OLD_DATE_DAYS);
+  const same = date === s.date;
+  const wrap = "w-full basis-full space-y-3 rounded-lg border border-line bg-white p-3 text-sm text-slate-900";
+
+  if (s.dateLockReason)
+    return (
+      <div className={wrap} role="status">
+        <p className="rounded-lg bg-amber-50 p-3 text-amber-900">{s.dateLockReason}</p>
+        <div className="flex justify-end">
+          <Button type="button" variant="outline" size="sm" onClick={onCancel}>
+            Fechar
+          </Button>
+        </div>
+      </div>
+    );
+
+  return (
+    <form
+      className={wrap}
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (!date || future || same) return;
+        const r = await run(() => changeSettlementDateAction(s.id, { date, reason }), { onSuccess: onDone });
+        if (!r.ok) setError(issuesToMap(r.issues).date ?? null);
+      }}
+    >
+      <p className="font-medium">Alterar a data deste {word}</p>
+      <p className="text-xs text-muted">
+        Hoje está em {formatDate(s.date)}. A nova data passa a valer no saldo da conta, no extrato, no fluxo de caixa realizado e nos relatórios. A mudança fica registrada na auditoria.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label={`Data do ${word}`} required error={error ?? (future ? "A data não pode ser no futuro." : undefined)}>
+          <Input
+            type="date"
+            value={date}
+            max={t}
+            autoFocus
+            onChange={(e) => {
+              setDate(e.target.value);
+              setError(null);
+            }}
+          />
+        </Field>
+        <Field label="Motivo (opcional)">
+          <Input value={reason} maxLength={300} placeholder="Ex.: pago no dia anterior" onChange={(e) => setReason(e.target.value)} />
+        </Field>
+      </div>
+      {old && (
+        <p className="rounded-lg bg-amber-50 p-2.5 text-xs font-medium text-amber-900">
+          Atenção: {formatDate(date)} tem mais de {OLD_DATE_DAYS} dias. Confira se o ano está certo antes de salvar.
+        </p>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" size="sm" onClick={onCancel}>
+          Cancelar
+        </Button>
+        <Button type="submit" size="sm" loading={busy} disabled={!date || future || same}>
+          {old ? "Salvar mesmo assim" : "Salvar nova data"}
+        </Button>
+      </div>
+    </form>
   );
 }
 

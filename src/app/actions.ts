@@ -158,6 +158,7 @@ export const cancelEntryAction = async (kind: Kind, id: string) => act((ctx) => 
 export const settleEntryAction = async (kind: Kind, id: string, input: unknown) => act((ctx) => (dispatchSoon(ctx.companyId), finance.settleEntry(ctx, kind, id, input)), "Baixa registrada.");
 export const linkPayableToCardAction = async (id: string, input: unknown) => act((ctx) => finance.linkPayableToCard(ctx, id, input), "Conta ligada ao cartão.");
 export const reverseSettlementAction = async (id: string, reason: string) => act((ctx) => finance.reverseSettlement(ctx, id, reason), "Baixa estornada.");
+export const changeSettlementDateAction = async (id: string, input: unknown) => act((ctx) => finance.changeSettlementDate(ctx, id, input), "Data da baixa alterada.");
 export const saveAccountAction = async (id: string | null, input: unknown) => act((ctx) => finance.saveAccount(ctx, id, input), "Conta salva.");
 export const setAccountActiveAction = async (id: string, active: boolean) => act((ctx) => finance.setAccountActive(ctx, id, active), "Conta atualizada.");
 export const createTransferAction = async (input: unknown) => act((ctx) => finance.createTransfer(ctx, input), "Transferência registrada.");
