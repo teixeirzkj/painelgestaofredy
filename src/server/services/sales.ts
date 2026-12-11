@@ -933,6 +933,8 @@ export function saleFinancialStatus(
 export type SaleListFilters = {
   q?: string;
   status?: string;
+  /** vários status (usado quando `status` não vem; ex.: exportação sem rascunhos e canceladas) */
+  statusIn?: string[];
   sellerId?: string;
   productType?: string;
   from?: string;
@@ -956,7 +958,7 @@ export async function listSales(ctx: Ctx, f: SaleListFilters) {
   const where: Prisma.SaleWhereInput = {
     AND: extra,
     ...saleScope(ctx),
-    ...(f.status ? { status: f.status } : {}),
+    ...(f.status ? { status: f.status } : f.statusIn?.length ? { status: { in: f.statusIn } } : {}),
     ...(f.tripId ? { tripId: f.tripId } : {}),
     ...(f.excursionId ? { excursionId: f.excursionId } : {}),
     ...(f.sellerId && can(ctx, "sales.view_all") ? { sellerId: f.sellerId } : {}),
