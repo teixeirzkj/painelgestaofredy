@@ -10,7 +10,7 @@ import { AttachmentsPanel } from "@/components/attachments";
 import { formatBRL } from "@/lib/money";
 import { formatDate } from "@/lib/dates";
 import { PRODUCT_TYPES } from "@/lib/constants";
-import { maskDocument, maskPassport } from "@/lib/utils";
+import { maskDocument, maskPassport, shortText } from "@/lib/utils";
 import { clientDocHint } from "@/lib/client-identity";
 import type { Params } from "@/lib/params";
 import { TripActions, UnlinkSaleButton } from "../trip-client";
@@ -154,7 +154,8 @@ export default async function TripPage({ params }: { params: Params }) {
                       <Td>
                         <p className="font-medium">{PRODUCT_TYPES.label(i.productType)}</p>
                         <p className="text-xs text-muted">
-                          {i.description ?? ""} · {i.saleCode}
+                          {i.description ? `${shortText(i.description, 140)} · ` : ""}
+                          {i.saleCode}
                         </p>
                       </Td>
                       <Td className="text-slate-600">

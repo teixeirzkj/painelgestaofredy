@@ -13,6 +13,7 @@ import {
   REFUND_KINDS,
   SUPPLIER_PAYMENTS,
   SUPPLIER_CASH_METHODS,
+  SALE_ITEM_DESCRIPTION_MAX,
 } from "@/lib/constants";
 import { normalizeSupplierPayment } from "@/lib/finance";
 import { CLIENT_PAY_METHOD_VALUES } from "@/lib/client-pay";
@@ -27,10 +28,17 @@ const optDate = z
   .nullable()
   .transform((v) => (v ? v : null))
   .refine((v) => v === null || isIsoDate(v), "Data inválida.");
-const optText = (max = 500) =>
+/** Texto opcional. Com `label`, a mensagem de limite diz qual campo estourou e quantos caracteres ele tem. */
+const optText = (max = 500, label?: string) =>
   z
     .string()
-    .max(max, `Máximo de ${max} caracteres.`)
+    .max(max, {
+      error: (iss) => {
+        if (!label) return `Máximo de ${max} caracteres.`;
+        const len = typeof iss.input === "string" ? ` (o texto tem ${iss.input.length.toLocaleString("pt-BR")})` : "";
+        return `${label}: máximo de ${max.toLocaleString("pt-BR")} caracteres${len}.`;
+      },
+    })
     .optional()
     .nullable()
     .transform((v) => (v && v.trim() ? v.trim() : null));
@@ -44,14 +52,14 @@ const billMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Escolha o mês da
 export const saleItemSchema = z.object({
   id: id.optional().nullable(),
   productType: z.enum(PRODUCT_TYPES.values),
-  description: optText(300),
+  description: optText(SALE_ITEM_DESCRIPTION_MAX, "Descrição do produto"),
   supplierId: id.optional().nullable().transform((v) => v || null),
   commercialModel: z.enum(COMMERCIAL_MODELS.values),
   priceCents: cents,
   costCents: cents.default(0),
   supplierCommissionCents: cents.default(0),
   supplierDueDate: optDate,
-  locator: optText(60),
+  locator: optText(60, "Localizador do produto"),
   operatorId: id.optional().nullable().transform((v) => v || null),
   ravCents: cents.default(0),
   duCents: cents.default(0),
@@ -71,7 +79,7 @@ export const saleItemSchema = z.object({
         method: z.enum(CLIENT_PAY_METHOD_VALUES),
         amountCents: cents.default(0),
         installments: z.number().int().min(1, "Parcelas inválidas.").max(36, "No máximo 36 parcelas.").default(1),
-        note: optText(80),
+        note: optText(80, "Observação da forma de pagamento ao fornecedor"),
       }),
     )
     .max(6, "No máximo 6 formas de pagamento.")
@@ -90,19 +98,19 @@ export const paymentPlanSchema = z.object({
   dueDate: isoDate,
   amountCents: cents.refine((v) => v > 0, "Parcela com valor zero."),
   method: z.enum(PAYMENT_METHODS.values),
-  description: optText(120),
+  description: optText(120, "Descrição da parcela"),
   payerClientId: id.optional().nullable().transform((v) => v || null), // pagante diferente do cliente
 });
 
 export const passengerSchema = z.object({
   name: z.string().trim().min(2, "Nome do passageiro obrigatório.").max(120),
-  document: optText(20),
+  document: optText(20, "Documento do passageiro"),
   birthDate: optDate,
   passportNumber: docCode(20),
   passportExpiry: optDate,
   clientId: id.optional().nullable().transform((v) => v || null),
-  room: optText(40),
-  seat: optText(20),
+  room: optText(40, "Quarto do passageiro"),
+  seat: optText(20, "Assento do passageiro"),
 });
 
 export const saleInputSchema = z.object({
@@ -110,12 +118,12 @@ export const saleInputSchema = z.object({
   clientId: id,
   sellerId: id.optional().nullable(),
   mainProductType: z.enum(PRODUCT_TYPES.values).optional().nullable(),
-  destination: optText(120),
+  destination: optText(120, "Destino"),
   tripStart: optDate,
   tripEnd: optDate,
   passengerCount: z.number().int().min(1).max(500).default(1),
-  locator: optText(60),
-  notes: optText(2000),
+  locator: optText(60, "Localizador da venda"),
+  notes: optText(2000, "Observações da venda"),
   feesCents: cents.default(0),
   discountCents: cents.default(0),
   tripId: id.optional().nullable().transform((v) => v || null),

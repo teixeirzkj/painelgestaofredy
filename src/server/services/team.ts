@@ -10,6 +10,7 @@ import { clientScope } from "./registry";
 import { addDays, endOfMonth, isIsoDate } from "@/lib/dates";
 import { ratioBps, sum } from "@/lib/money";
 import { TASK_PRIORITY, TASK_STATUS, TASK_TYPES } from "@/lib/constants";
+import { shortText } from "@/lib/utils";
 
 const confirmed = { in: ["CONFIRMADA", "CONCLUIDA"] };
 const range = (month: string) => ({ from: `${month}-01`, to: endOfMonth(`${month}-01`) });
@@ -327,7 +328,7 @@ export async function destinationsAnalysis(ctx: Ctx, from: string, to: string) {
     d.pax += s.passengerCount;
     dest.set(key.toLowerCase(), d);
     for (const i of s.items.filter((x) => x.productType === "HOTEL")) {
-      const name = (i.description || i.supplier?.name || "Hospedagem sem nome").trim();
+      const name = shortText(i.description, 80) || i.supplier?.name?.trim() || "Hospedagem sem nome";
       const h = hotels.get(name.toLowerCase()) ?? { name, destination: key, count: 0, gross: 0 };
       h.count++;
       h.gross += i.priceCents;

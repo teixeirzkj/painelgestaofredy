@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ShoppingBag, TrendingUp, PiggyBank, ArrowDownToLine, Hash, Map, FileDown } from "lucide-react";
+import { ShoppingBag, TrendingUp, PiggyBank, ArrowDownToLine, Hash, Map } from "lucide-react";
 import { requirePageContext } from "@/server/auth";
 import { can } from "@/server/context";
 import { prisma } from "@/server/db";
@@ -13,6 +13,7 @@ import { formatDate } from "@/lib/dates";
 import { FINANCIAL_STATUS, PRODUCT_TYPES, SALE_STATUS } from "@/lib/constants";
 import { int, str, withParams, type SearchParams } from "@/lib/params";
 import { SaleRowActions } from "./sale-actions";
+import { ExportMenu } from "./export-menu";
 import { getMonde } from "@/server/services/monde";
 import { MondeSalesButton } from "@/components/monde-import";
 
@@ -52,14 +53,8 @@ export default async function SalesPage({ searchParams }: { searchParams: Search
         description={can(ctx, "sales.view_all") ? "Vendas da agência, com situação financeira e de contrato." : "Suas vendas, com situação financeira e de contrato."}
         actions={
           <div className="flex flex-wrap gap-2">
-            {/* Relatório das vendas do filtro atual (vendedor, período, status...). Sem status escolhido: só confirmadas e concluídas. */}
-            <a
-              href={withParams("/api/vendas/exportar", sp, { pagina: undefined })}
-              className="inline-flex h-9 items-center gap-2 rounded-lg border border-line bg-white px-3 text-sm font-medium shadow-sm hover:bg-slate-50"
-              title="Baixa as vendas do filtro atual em planilha (Excel). Sem status escolhido, saem só as confirmadas e concluídas."
-            >
-              <FileDown className="h-4 w-4" /> Exportar relatório
-            </a>
+            {/* Relatório de todas as vendas do filtro atual (vendedor, período, status...): planilha ou impressão/PDF. */}
+            <ExportMenu query={withParams("", sp, { pagina: undefined, incluir: undefined })} statusChosen={!!f.status} />
               {can(ctx, "sales.create") && (
                 <LinkButton href="/vendas/importar" variant="outline">
                   <ArrowDownToLine className="h-4 w-4" /> Importar da operadora

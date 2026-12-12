@@ -7,6 +7,7 @@ import { getSale, getSaleAudit } from "@/server/services/sales";
 import { contractNeverSent, effectiveContract } from "@/server/services/contracts";
 import { supplierOptions } from "@/server/services/registry";
 import { Card, CardHeader, DataList, LinkButton, Notice, PageHeader, Table, Td, Th, Badge } from "@/components/ui";
+import { ExpandableText } from "@/components/ui/client";
 import { ContractStatusBadge, EntryStatusBadge, FinancialStatusBadge, SaleStatusBadge } from "@/components/status";
 import { AttachmentsPanel } from "@/components/attachments";
 import { formatBRL, formatPercentBps, sum } from "@/lib/money";
@@ -252,7 +253,7 @@ export default async function SalePage({ params }: { params: Params }) {
                   <tr key={i.id}>
                     <Td className="min-w-48">
                       <p className="font-medium text-ink">{PRODUCT_TYPES.label(i.productType)}</p>
-                      {i.description && <p className="text-xs text-muted">{i.description}</p>}
+                      {i.description && <ExpandableText text={i.description} limit={140} className="max-w-md text-xs text-muted" />}
                       <p className="mt-0.5 text-[11px] text-subtle">Fornecedor: {supplierPaymentText(i)}</p>
                       {i.commercialModel !== "COMISSAO" && <p className="text-[11px] text-subtle">Receita: {COMMERCIAL_MODELS.label(i.commercialModel)}</p>}
                       {i.supplierPayment === "CARTAO_AGENCIA" && s.status === "CANCELADA" &&

@@ -43,6 +43,12 @@ export const COMMERCIAL_MODEL_HELP: Record<CommercialModel, string> = {
     "O cliente paga diretamente ao fornecedor. A agência recebe apenas a comissão paga pelo fornecedor.",
 };
 
+/**
+ * Limite da descrição do produto da venda. Folgado de propósito: a agência descreve o pacote inteiro
+ * (aéreo, bagagem, hospedagem, seguro, aluguel de carro, caução...) e o texto vai para o contrato.
+ */
+export const SALE_ITEM_DESCRIPTION_MAX = 5000;
+
 export const SALE_STATUS = labels({
   ORCAMENTO: "Rascunho",
   CONFIRMADA: "Confirmada",

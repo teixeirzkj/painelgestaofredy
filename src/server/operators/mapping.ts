@@ -8,6 +8,7 @@
  *   sem nenhum dos dois o custo fica zerado e a conferência avisa;
  * - pagamentos do cliente nunca vêm das operadoras: as parcelas ficam para o vendedor lançar.
  */
+import { SALE_ITEM_DESCRIPTION_MAX } from "@/lib/constants";
 import type { NormalizedBooking } from "./types";
 
 export type PrefillItem = {
@@ -56,7 +57,7 @@ export function bookingToSale(
     const desc = [p.description, p.supplierName && !(p.description ?? "").includes(p.supplierName) ? p.supplierName : null].filter(Boolean).join(" · ");
     items.push({
       productType: p.type,
-      description: desc.slice(0, 300),
+      description: desc.slice(0, SALE_ITEM_DESCRIPTION_MAX),
       supplierId: opts.supplierId ?? "",
       operatorId: "",
       commercialModel: "INTERMEDIACAO",

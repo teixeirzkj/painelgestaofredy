@@ -5,7 +5,7 @@ import { companyFromApiKey } from "@/server/services/settings";
 import { loadContext, today } from "@/server/context";
 import { createSale } from "@/server/services/sales";
 import { audit } from "@/server/audit";
-import { COMMERCIAL_MODELS, PRODUCT_TYPES } from "@/lib/constants";
+import { COMMERCIAL_MODELS, PRODUCT_TYPES, SALE_ITEM_DESCRIPTION_MAX } from "@/lib/constants";
 import { isValidDocument, onlyDigits } from "@/lib/utils";
 import { isIsoDate } from "@/lib/dates";
 
@@ -44,7 +44,7 @@ const bodySchema = z.object({
     .array(
       z.object({
         productType: z.enum(PRODUCT_TYPES.values),
-        description: z.string().max(300).optional().nullable(),
+        description: z.string().max(SALE_ITEM_DESCRIPTION_MAX, `Descrição do produto: máximo de ${SALE_ITEM_DESCRIPTION_MAX} caracteres.`).optional().nullable(),
         priceCents: z.number().int().min(1),
         costCents: z.number().int().min(0).default(0),
         commercialModel: z.enum(COMMERCIAL_MODELS.values).default("INTERMEDIACAO"),

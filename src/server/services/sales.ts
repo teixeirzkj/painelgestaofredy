@@ -8,7 +8,7 @@ import { PRODUCT_TYPES, REFUND_KINDS, type CommercialModel } from "@/lib/constan
 import { addDays, addMonths, startOfMonth } from "@/lib/dates";
 import { applyBps, sum } from "@/lib/money";
 import { pickCardFee } from "./admin";
-import { newKey } from "@/lib/utils";
+import { newKey, shortText } from "@/lib/utils";
 import { emitEvent } from "./automations";
 import { prepareContractForSale, syncTripContract, effectiveContract, tripContractInclude } from "./contracts";
 import { textContains, entryDelegate } from "./query";
@@ -354,7 +354,8 @@ export async function syncConfirmedSale(tx: Tx, ctx: Ctx, saleId: string, opts?:
           amountCents: item.costCents,
           // no cartão é a data da compra e à vista a do pagamento: sem data, usa a da venda
           dueDate: item.supplierDueDate ?? (paidNow || defaultSupplierDue < sale.saleDate ? sale.saleDate : defaultSupplierDue),
-          description: `${sale.code} · ${(item.operator ?? item.supplier)?.name ?? "Fornecedor"} · ${item.description ?? item.productType}`,
+          // a descrição do produto pode ser o pacote inteiro: na conta a pagar vai só o começo
+          description: `${sale.code} · ${(item.operator ?? item.supplier)?.name ?? "Fornecedor"} · ${shortText(item.description, 120) || item.productType}`,
           ...(setMethod ? { method: supplierPayableMethod(item) } : {}),
         },
       ],
@@ -495,7 +496,7 @@ type CardItem = {
   supplierCardFirstBillMonth: string | null;
 };
 export const CARD_AUTO_PREFIX = "venda-cartao:";
-const itemLabel = (i: { description: string | null; productType: string }) => i.description || PRODUCT_TYPES.label(i.productType);
+const itemLabel = (i: { description: string | null; productType: string }) => shortText(i.description, 80) || PRODUCT_TYPES.label(i.productType);
 /** Data da compra no cartão: a informada no produto ou a data da venda. */
 const cardPurchaseDate = (sale: SaleForCard, i: CardItem) => i.supplierDueDate ?? sale.saleDate;
 
@@ -949,7 +950,11 @@ export type SaleListFilters = {
   excursionId?: string;
 };
 
-export async function listSales(ctx: Ctx, f: SaleListFilters) {
+/**
+ * Filtro da lista de vendas (tela Vendas e relatório exportado): sempre dentro da agência e do que o usuário
+ * pode ver (vendedor sem "ver todas" só enxerga as próprias).
+ */
+export function saleListWhere(ctx: Ctx, f: SaleListFilters): Prisma.SaleWhereInput {
   const extra: Prisma.SaleWhereInput[] = [];
   if (f.pending)
     extra.push({ status: "CONFIRMADA", OR: [{ destination: null }, { tripStart: null }, { locator: null }, CLIENT_DOC_MISSING] });
@@ -977,6 +982,10 @@ export async function listSales(ctx: Ctx, f: SaleListFilters) {
         }
       : {}),
   };
+  return where;
+}
+
+export function saleListOrder(sort?: string): Prisma.SaleOrderByWithRelationInput[] {
   const sortMap: Record<string, Prisma.SaleOrderByWithRelationInput> = {
     recentes: { saleDate: "desc" },
     antigas: { saleDate: "asc" },
@@ -985,7 +994,12 @@ export async function listSales(ctx: Ctx, f: SaleListFilters) {
     maior_lucro: { grossProfitCents: "desc" },
     codigo: { number: "desc" },
   };
-  const orderBy = [sortMap[f.sort ?? "recentes"] ?? sortMap.recentes, { number: "desc" as const }];
+  return [sortMap[sort ?? "recentes"] ?? sortMap.recentes, { number: "desc" as const }];
+}
+
+export async function listSales(ctx: Ctx, f: SaleListFilters) {
+  const where = saleListWhere(ctx, f);
+  const orderBy = saleListOrder(f.sort);
   const pageSize = f.pageSize ?? 20;
   const page = Math.max(1, f.page ?? 1);
   const t = today(ctx);

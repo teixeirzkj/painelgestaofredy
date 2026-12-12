@@ -36,11 +36,12 @@ import {
   SUPPLIER_CASH_METHODS,
   SUPPLIER_PAYMENTS,
   SUPPLIER_PAYMENT_HELP,
+  SALE_ITEM_DESCRIPTION_MAX,
   type CommercialModel,
   type SupplierPayment,
 } from "@/lib/constants";
 import { billMonthLabel, billMonthOf, cardPlan } from "@/lib/card-bills";
-import { cn, formatDocument, newKey } from "@/lib/utils";
+import { cn, formatDocument, newKey, shortText } from "@/lib/utils";
 import { AiImport } from "./ai-import";
 import { CLIENT_PAY_METHODS, CLIENT_PAY_METHOD_VALUES, canSplit, clientPayText, type ClientPay } from "@/lib/client-pay";
 import type { SaleExtraction } from "@/server/services/ai-extract";
@@ -168,6 +169,46 @@ function cardPreview(i: Item, card: AgencyCard | undefined, saleDate: string) {
   const each = plan.length > 1 || installments > 1 ? ` · parcelas de ${formatBRL(plan[plan.length - 1].cents)}` : "";
   const old = start > 1 ? ` (parcelas ${start} a ${installments}; as anteriores já estavam pagas)` : "";
   return `${where}${each}${old}.`;
+}
+
+/**
+ * Descrição do produto: começa com a altura de um campo comum e cresce com o texto
+ * (cabe o pacote inteiro: aéreo, bagagem, hospedagem, seguro, carro...).
+ */
+function DescriptionField({ value, onChange, error }: { value: string; onChange: (v: string) => void; error?: string }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight + 2, 260)}px`;
+  }, [value]);
+  const left = SALE_ITEM_DESCRIPTION_MAX - value.length;
+  return (
+    <Field
+      label="Descrição"
+      className="lg:col-span-2"
+      error={error}
+      hint={
+        value.length >= 200 ? (
+          <span className={cn("tabular", left <= 0 && "font-medium text-amber-700")}>
+            {value.length.toLocaleString("pt-BR")} de {SALE_ITEM_DESCRIPTION_MAX.toLocaleString("pt-BR")} caracteres{left <= 0 ? " (limite atingido)" : ""}
+          </span>
+        ) : undefined
+      }
+    >
+      <Textarea
+        ref={ref}
+        rows={1}
+        value={value}
+        maxLength={SALE_ITEM_DESCRIPTION_MAX}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="Ex.: Hotel 7 noites com café. Pode descrever o pacote inteiro."
+        className="min-h-9 resize-none leading-5"
+        aria-invalid={error ? true : undefined}
+      />
+    </Field>
+  );
 }
 
 function pickRule(rules: Rule[], supplierId: string, productType: string) {
@@ -705,9 +746,7 @@ export function SaleForm({
                         ))}
                       </Select>
                     </Field>
-                    <Field label="Descrição" className="lg:col-span-2">
-                      <Input value={i.description} onChange={(e) => updateItem(i.uid, { description: e.target.value })} placeholder="Ex.: Hotel 7 noites com café" />
-                    </Field>
+                    <DescriptionField value={i.description} onChange={(v) => updateItem(i.uid, { description: v })} error={err(`items.${idx}.description`)} />
                     <Field label="Fornecedor">
                       <Select value={i.supplierId} onChange={(e) => updateItem(i.uid, { supplierId: e.target.value })}>
                         <option value="">Selecione…</option>
@@ -1010,7 +1049,7 @@ export function SaleForm({
                   .map((i) => (
                     <li key={i.uid}>
                       • {PRODUCT_TYPES.label(i.productType)}
-                      {i.description ? `: ${i.description}` : ""}: cliente paga <b className="tabular">{formatBRL(i.priceCents)}</b> direto ao fornecedor{" "}
+                      {i.description ? `: ${shortText(i.description, 200)}` : ""}: cliente paga <b className="tabular">{formatBRL(i.priceCents)}</b> direto ao fornecedor{" "}
                       {tourSuppliers.find((s) => s.id === i.supplierId)?.name ?? ""}
                       {clientPayText(i.clientPayments) ? ` (${clientPayText(i.clientPayments)})` : ""}
                       {i.supplierCommissionCents > 0 && (

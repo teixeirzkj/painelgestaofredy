@@ -1,7 +1,7 @@
 "use client";
 import * as React from "react";
 import { X, Eye, EyeOff } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, shortText } from "@/lib/utils";
 import { centsToInput, parseBRL } from "@/lib/money";
 import { Button, Field, Input, Textarea } from "./index";
 
@@ -211,3 +211,22 @@ export function ConfirmDialog({
   );
 }
 
+
+/** Texto que pode ser longo (ex.: descrição do pacote inteiro): mostra o começo e abre com "ver mais". */
+export function ExpandableText({ text, limit = 180, className }: { text: string; limit?: number; className?: string }) {
+  const [open, setOpen] = React.useState(false);
+  const long = text.length > limit || text.split("\n").length > 3;
+  return (
+    <p className={cn("whitespace-pre-wrap break-words", className)}>
+      {!long || open ? text : shortText(text, limit)}
+      {long && (
+        <>
+          {" "}
+          <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="font-medium text-brand-600 hover:underline">
+            {open ? "ver menos" : "ver mais"}
+          </button>
+        </>
+      )}
+    </p>
+  );
+}

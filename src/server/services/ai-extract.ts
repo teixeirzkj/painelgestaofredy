@@ -13,7 +13,7 @@ import { prisma, Prisma } from "../db";
 import { clientScope } from "./registry";
 import { assertCan, type Ctx } from "../context";
 import { AppError } from "../errors";
-import { PRODUCT_TYPES } from "@/lib/constants";
+import { PRODUCT_TYPES, SALE_ITEM_DESCRIPTION_MAX } from "@/lib/constants";
 import { isIsoDate } from "@/lib/dates";
 import { onlyDigits } from "@/lib/utils";
 
@@ -185,7 +185,7 @@ export async function extractSaleFromFile(ctx: Ctx, file: { bytes: Buffer; mimeT
     const sup = findSupplier(i.supplierName);
     return {
       productType: i.productType,
-      description: i.description.slice(0, 300),
+      description: i.description.slice(0, SALE_ITEM_DESCRIPTION_MAX),
       supplierId: sup?.id ?? null,
       supplierName: i.supplierName,
       priceCents: toCents(i.priceReais),

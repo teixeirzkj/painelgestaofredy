@@ -59,6 +59,12 @@ export function isValidDocument(doc: string): boolean {
   return d.length === 11 ? isValidCPF(d) : d.length === 14 ? isValidCNPJ(d) : false;
 }
 
+/** Texto longo em uma linha só, cortado com reticências: para listas, lançamentos e avisos. */
+export function shortText(s: string | null | undefined, max = 120): string {
+  const t = (s ?? "").replace(/\s+/g, " ").trim();
+  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+}
+
 export function newKey(): string {
   return globalThis.crypto.randomUUID();
 }
