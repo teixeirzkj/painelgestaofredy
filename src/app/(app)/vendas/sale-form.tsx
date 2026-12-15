@@ -397,7 +397,10 @@ export function SaleForm({
   const [interComm, setInterComm] = useState(initial.intermediaryCommissionCents ?? 0);
   const [commission, setCommission] = useState(initial.commission);
   const [payments, setPayments] = useState<Payment[]>(initial.payments);
-  const [planTouched, setPlanTouched] = useState(editing);
+  const [planTouched, setPlanTouched] = useState(false);
+  // Ao editar, começa preservando o plano salvo e só refaz as parcelas EM ABERTO quando o valor a
+  // receber do cliente muda (ex.: trocar quem recebe o dinheiro); as parcelas já com baixa são mantidas.
+  const planPreserved = useRef(editing);
   // reserva importada costuma ter data de venda no passado: a 1ª parcela sugerida não nasce vencida
   const [gen, setGen] = useState(() => {
     const today = todayIso();
@@ -471,6 +474,10 @@ export function SaleForm({
   }
 
   useEffect(() => {
+    if (planPreserved.current) {
+      planPreserved.current = false;
+      return;
+    }
     if (!planTouched) generate(totals.clientPayableCents);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [totals.clientPayableCents, planTouched]);

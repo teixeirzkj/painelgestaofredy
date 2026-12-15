@@ -171,6 +171,56 @@ function computeTotals(input: SaleParsed) {
   return totals;
 }
 
+/**
+ * Ao editar uma venda confirmada, ajusta o plano de parcelas ao novo valor a receber do cliente:
+ * mantém as parcelas já com baixa e refaz/remove as em aberto para fechar o total, em vez de travar
+ * o salvamento. Se o novo valor for menor que o já recebido, não apaga nada em silêncio — para com
+ * uma mensagem clara pedindo o estorno.
+ */
+function reconcileEditPlan(
+  payments: SaleParsed["payments"],
+  existing: { sourceKey: string | null; settledCents: number }[],
+  target: number,
+  fallbackDueDate: string,
+): SaleParsed["payments"] {
+  if (sum(payments.map((p) => p.amountCents)) === target) return payments;
+  const settledByKey = new Map<string, number>();
+  for (const e of existing) {
+    const key = e.sourceKey?.split(":parcela:")[1];
+    if (key && e.settledCents > 0) settledByKey.set(key, e.settledCents);
+  }
+  const paidCents = sum([...settledByKey.values()]);
+  if (target < paidCents)
+    throw new AppError(
+      `O cliente já pagou ${money(paidCents)} em parcelas desta venda; não dá para deixar o valor a receber em ${money(target)}. Estorne o recebimento antes de alterar a forma de pagamento.`,
+      "CONFLICT",
+    );
+  const paid = payments.filter((p) => settledByKey.has(p.key)).map((p) => ({ ...p, amountCents: Math.max(p.amountCents, settledByKey.get(p.key)!) }));
+  const remaining = target - sum(paid.map((p) => p.amountCents));
+  if (remaining < 0) {
+    // As parcelas pagas, pelo valor cheio, passam do alvo: reduz da última para a primeira, nunca abaixo do pago.
+    let excess = -remaining;
+    for (let k = paid.length - 1; k >= 0 && excess > 0; k--) {
+      const cut = Math.min(excess, paid[k].amountCents - settledByKey.get(paid[k].key)!);
+      paid[k].amountCents -= cut;
+      excess -= cut;
+    }
+    return paid;
+  }
+  if (remaining === 0) return paid;
+  const open = payments.filter((p) => !settledByKey.has(p.key));
+  if (!open.length)
+    return [...paid, { key: newKey(), dueDate: paid[paid.length - 1]?.dueDate ?? fallbackDueDate, amountCents: remaining, method: "PIX", description: null, payerClientId: paid[0]?.payerClientId ?? null }];
+  // Mantém as datas/método das parcelas em aberto, reescalando para fechar o total (a última absorve o resto).
+  const openSum = sum(open.map((p) => p.amountCents));
+  const scaled = open.map((p, i) => ({
+    ...p,
+    amountCents: i === open.length - 1 ? 0 : openSum > 0 ? Math.round((p.amountCents * remaining) / openSum) : Math.floor(remaining / open.length),
+  }));
+  scaled[scaled.length - 1] = { ...scaled[scaled.length - 1], amountCents: remaining - sum(scaled.slice(0, -1).map((p) => p.amountCents)) };
+  return [...paid, ...scaled].filter((p) => p.amountCents > 0);
+}
+
 function mainProductType(input: SaleParsed) {
   if (input.mainProductType) return input.mainProductType;
   return [...input.items].sort((a, b) => b.priceCents - a.priceCents)[0].productType;
@@ -734,6 +784,13 @@ export async function updateSale(ctx: Ctx, id: string, raw: unknown) {
       approvedRequestId = req.id;
     }
     const willBeConfirmed = sale.status !== "ORCAMENTO" || input.confirm;
+    if (willBeConfirmed) {
+      // A edição não trava quando o valor a receber do cliente muda (ex.: trocar quem recebe): as parcelas
+      // em aberto são refeitas automaticamente e as já pagas, preservadas.
+      const target = calculateSale(input.items, input.feesCents, input.discountCents, input.commission, input.intermediaryCommissionCents).clientPayableCents;
+      const existingRec = await tx.receivable.findMany({ where: { companyId: ctx.companyId, saleId: id, origin: "VENDA" }, select: { sourceKey: true, settledCents: true } });
+      input.payments = reconcileEditPlan(input.payments, existingRec, target, input.saleDate);
+    }
     const totals = computeTotals({ ...input, confirm: willBeConfirmed });
     const keptCardIds = new Set(sale.items.map((i) => i.supplierCardAccountId).filter(Boolean) as string[]);
     const { client, sellerId } = await validateRefs(tx, ctx, { ...input, sellerId: input.sellerId ?? sale.sellerId }, id, willBeConfirmed, keptCardIds);

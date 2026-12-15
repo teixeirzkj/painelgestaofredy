@@ -35,7 +35,7 @@
  * - Comissão percentual do vendedor incide sobre o lucro antes da comissão do vendedor.
  */
 
-import { applyBps, ratioBps, sum } from "./money";
+import { applyBps, formatBRL, ratioBps, sum } from "./money";
 import type { CommercialModel, SupplierPayment } from "./constants";
 import { canSplit, type ClientPay } from "./client-pay";
 
@@ -181,7 +181,7 @@ export function validateSaleFinancials(
   if (planTotalCents !== totals.clientPayableCents)
     issues.push({
       field: "payments",
-      message: `A soma das parcelas (${(planTotalCents / 100).toFixed(2)}) difere do valor a receber do cliente (${(totals.clientPayableCents / 100).toFixed(2)}).`,
+      message: `A soma das parcelas (${formatBRL(planTotalCents)}) difere do valor a receber do cliente (${formatBRL(totals.clientPayableCents)}).`,
     });
   return issues;
 }
