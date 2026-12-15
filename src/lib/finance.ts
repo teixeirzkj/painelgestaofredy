@@ -9,18 +9,25 @@
  *   over    incentivo pago pelo fornecedor — receita da agência
  *   cardFee taxa CC RAV/DU: quando o cliente paga direto ao fornecedor no cartão, o fornecedor
  *           retém essa taxa do repasse à agência (só no modelo COMISSAO e nunca maior que RAV+DU)
+ *   clientDirect  MISTO ("os dois"): num item INTERMEDIACAO/REVENDA, a parte do valor que o cliente
+ *           paga direto ao fornecedor (ex.: cartão no sistema da operadora). O resto o cliente paga à agência.
  *
  * Definições usadas em todo o sistema:
  * - Faturamento comercial (grossCents) = Σ(price + rav + du) + taxas de serviço − descontos
  *   (total vendido, independentemente de quem recebe o dinheiro).
  * - Valor cobrado pela agência (clientPayableCents): parte paga à agência (exclui itens COMISSAO,
- *   pagos diretamente ao fornecedor).
- * - Custos / repasses (costCents): devidos a fornecedores (INTERMEDIACAO e REVENDA).
+ *   pagos diretamente ao fornecedor, e a parte clientDirect dos itens mistos).
+ * - Custos / repasses (costCents): devidos a fornecedores (INTERMEDIACAO e REVENDA). É o custo cheio do
+ *   produto, para a margem; o que a agência DE FATO repassa (depois do que o cliente pagou direto) é o saldo.
  * - Receita própria da agência (agencyRevenueCents), por produto:
  *     INTERMEDIACAO → price − cost + rav + du + over   (o repasse não é receita)
  *     REVENDA       → price + rav + du + over          (receita bruta; cost = custo do produto vendido)
  *     COMISSAO      → comissão + over + rav + du − cardFee
  *   + taxas de serviço − descontos.
+ * - MISTO: receita, lucro e margem NÃO mudam com clientDirect (as funções de receita não o usam). Dividir
+ *   quem recebe o dinheiro só reparte o caixa: o cliente paga parte à agência e parte ao fornecedor, e o
+ *   repasse da agência ao fornecedor cai na mesma medida. Se o cliente pagar ao fornecedor mais que o custo,
+ *   a diferença vira saldo a receber do fornecedor (comissão/devolução).
  * - Lucro bruto = Σ margem dos produtos + taxas de serviço − descontos
  *                 − comissão do intermediário − comissão do vendedor
  *   (margem do produto = receita do produto, exceto em REVENDA, onde se desconta o custo).
@@ -41,6 +48,8 @@ export type SaleItemInput = {
   duCents?: number;
   overCents?: number;
   cardFeeCents?: number;
+  /** MISTO: parte do valor que o cliente paga direto ao fornecedor (0 = modo normal). */
+  clientDirectCents?: number;
 };
 
 export type SaleTotals = {
@@ -63,6 +72,24 @@ const v = (n: number | undefined) => n ?? 0;
 /** Valor cobrado do cliente pelo produto (tarifa + taxas RAV/DU). */
 export function itemCharge(i: SaleItemInput): number {
   return i.priceCents + v(i.ravCents) + v(i.duCents);
+}
+
+/** MISTO: parte do valor cobrado que o cliente paga direto ao fornecedor (0 em item que não é misto; nunca passa do cobrado). */
+export function itemClientDirect(i: SaleItemInput): number {
+  if (i.commercialModel === "COMISSAO") return 0;
+  return Math.min(Math.max(v(i.clientDirectCents), 0), itemCharge(i));
+}
+
+/** Quanto a agência ainda repassa ao fornecedor neste produto (custo − o que o cliente já pagou direto; nunca < 0). */
+export function agencyPayableToSupplier(i: SaleItemInput): number {
+  if (i.commercialModel === "COMISSAO") return 0;
+  return Math.max(0, i.costCents - itemClientDirect(i));
+}
+
+/** MISTO: se o cliente pagou ao fornecedor mais que o custo, a diferença volta à agência (saldo/comissão a receber). */
+export function supplierDirectSurplus(i: SaleItemInput): number {
+  if (i.commercialModel === "COMISSAO") return 0;
+  return Math.max(0, itemClientDirect(i) - i.costCents);
 }
 
 /** Taxas e incentivos que são receita da agência em qualquer modelo. */
@@ -99,7 +126,8 @@ export function calculateSale(
   intermediaryCommissionCents = 0,
 ): SaleTotals {
   const grossCents = sum(items.map(itemCharge)) + feesCents - discountCents;
-  const clientPayableCents = sum(items.filter((i) => i.commercialModel !== "COMISSAO").map(itemCharge)) + feesCents - discountCents;
+  const clientPayableCents =
+    sum(items.filter((i) => i.commercialModel !== "COMISSAO").map((i) => itemCharge(i) - itemClientDirect(i))) + feesCents - discountCents;
   const costCents = sum(items.filter((i) => i.commercialModel !== "COMISSAO").map((i) => i.costCents));
   const agencyRevenueCents = sum(items.map(itemRevenue)) + feesCents - discountCents;
   const marginBeforeCommission = sum(items.map(itemMargin)) + feesCents - discountCents - intermediaryCommissionCents;
@@ -143,6 +171,8 @@ export function validateSaleFinancials(
       issues.push({ field: `items.${idx}.cardFeeCents`, message: `Produto ${idx + 1}: a taxa CC só se aplica quando o cliente paga direto ao fornecedor (modelo Comissão).` });
     if (v(i.cardFeeCents) > v(i.ravCents) + v(i.duCents))
       issues.push({ field: `items.${idx}.cardFeeCents`, message: `Produto ${idx + 1}: a taxa CC não pode ser maior que as taxas RAV + DU.` });
+    if (i.commercialModel !== "COMISSAO" && v(i.clientDirectCents) > itemCharge(i))
+      issues.push({ field: `items.${idx}.clientDirectCents`, message: `Produto ${idx + 1}: o valor pago direto ao fornecedor não pode ser maior que o cobrado do cliente.` });
   });
   if (feesCents < 0 || discountCents < 0) issues.push({ field: "fees", message: "Taxas e descontos não podem ser negativos." });
   if (totals.clientPayableCents < 0) issues.push({ field: "discountCents", message: "O desconto é maior que o valor cobrado." });
@@ -188,6 +218,8 @@ export type SupplierPaymentFields = {
   supplierCardStartInstallment?: number | null;
   supplierCardFirstBillMonth?: string | null;
   clientPayments?: ClientPay[];
+  /** MISTO: parte paga direto ao fornecedor (só nos modelos em que a agência recebe parte). */
+  clientDirectCents?: number | null;
 };
 
 /**
@@ -196,6 +228,8 @@ export type SupplierPaymentFields = {
  *   o que mantém a API, o Frédy e a leitura por IA funcionando como antes;
  * - "cliente paga direto" é sempre o modelo Comissão, e o modelo Comissão é sempre "cliente paga direto"
  *   (o modelo comercial manda, para não mudar as contas de quem só manda o modelo);
+ * - MISTO ("os dois"): só existe quando a agência recebe parte (INTERMEDIACAO/REVENDA); o valor pago direto
+ *   ao fornecedor (clientDirect) fica zerado no modelo Comissão puro;
  * - os campos de outra forma de pagamento são zerados.
  */
 export function normalizeSupplierPayment<T extends SupplierPaymentFields>(i: T) {
@@ -203,19 +237,22 @@ export function normalizeSupplierPayment<T extends SupplierPaymentFields>(i: T) 
   if (i.commercialModel === "COMISSAO") pay = "CLIENTE_DIRETO";
   const commercialModel: CommercialModel = pay === "CLIENTE_DIRETO" ? "COMISSAO" : i.commercialModel;
   const card = pay === "CARTAO_AGENCIA";
+  const clientDirectCents = commercialModel === "COMISSAO" ? 0 : Math.max(0, v(i.clientDirectCents ?? undefined));
+  const mixed = commercialModel !== "COMISSAO" && clientDirectCents > 0;
+  const keepClientPays = pay === "CLIENTE_DIRETO" || mixed;
   return {
     ...i,
     commercialModel,
     supplierPayment: pay,
+    clientDirectCents,
     supplierPayMethod: pay === "A_VISTA" ? i.supplierPayMethod || null : null,
     supplierCardAccountId: card ? i.supplierCardAccountId || null : null,
     supplierCardInstallments: card ? Math.min(Math.max(i.supplierCardInstallments || 1, 1), 24) : 1,
     supplierCardStartInstallment: card ? Math.max(i.supplierCardStartInstallment || 1, 1) : 1,
     supplierCardFirstBillMonth: card ? i.supplierCardFirstBillMonth || null : null,
-    clientPayments:
-      pay === "CLIENTE_DIRETO"
-        ? (i.clientPayments ?? []).map((p) => ({ ...p, installments: canSplit(p.method) ? Math.min(Math.max(p.installments || 1, 1), 36) : 1 }))
-        : [],
+    clientPayments: keepClientPays
+      ? (i.clientPayments ?? []).map((p) => ({ ...p, installments: canSplit(p.method) ? Math.min(Math.max(p.installments || 1, 1), 36) : 1 }))
+      : [],
   };
 }
 

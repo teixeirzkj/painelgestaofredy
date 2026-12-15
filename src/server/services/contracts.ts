@@ -107,6 +107,9 @@ type PayItem = {
   supplierPayment: string;
   supplier: { name: string } | null;
   clientPaymentsJson?: string | null;
+  commercialModel?: string;
+  /** MISTO: parte do valor que o cliente paga direto ao fornecedor (o resto vai nas parcelas da agência). */
+  clientDirectCents?: number | null;
 };
 
 /** ", via Cartão de crédito em 10x + Pontos / milhas" — como o cliente paga o fornecedor, quando informado. */
@@ -121,12 +124,21 @@ function clientPayWay(i: PayItem) {
  */
 export function paymentText(planJson: string, items: PayItem[]) {
   const plan = JSON.parse(planJson) as PlanRow[];
-  const direct = items.filter((i) => i.supplierPayment === "CLIENTE_DIRETO" && i.priceCents > 0);
+  // Itens pagos direto ao fornecedor: modelo Comissão (valor cheio) e misto ("os dois", só a parte direta).
+  const direct = items
+    .map((i) => {
+      if (i.supplierPayment === "CLIENTE_DIRETO" && i.priceCents > 0) return { i, amount: i.priceCents, partial: false };
+      const dc = i.clientDirectCents ?? 0;
+      if (i.commercialModel && i.commercialModel !== "COMISSAO" && dc > 0) return { i, amount: dc, partial: true };
+      return null;
+    })
+    .filter((x): x is { i: PayItem; amount: number; partial: boolean } => x !== null);
   const parts: string[] = [];
   if (plan.length) parts.push(direct.length ? `Pago à agência:\n${planLines(plan)}` : planLines(plan));
   if (direct.length) {
     const lines = direct.map(
-      (i) => `- ${PRODUCT_TYPES.label(i.productType)}${i.description ? `: ${i.description}` : ""} — ${formatBRL(i.priceCents)}, pago pelo cliente diretamente ${i.supplier ? `ao fornecedor ${i.supplier.name}` : "ao fornecedor"}${clientPayWay(i)}`,
+      ({ i, amount, partial }) =>
+        `- ${PRODUCT_TYPES.label(i.productType)}${i.description ? `: ${i.description}` : ""} — ${formatBRL(amount)}${partial ? " (parte do valor; o restante é pago à agência)" : ""}, pago pelo cliente diretamente ${i.supplier ? `ao fornecedor ${i.supplier.name}` : "ao fornecedor"}${clientPayWay(i)}`,
     );
     parts.push(`Pago pelo cliente diretamente ao fornecedor, conforme as condições do fornecedor:\n${lines.join("\n")}`);
   }

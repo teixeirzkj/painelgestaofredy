@@ -53,7 +53,24 @@ function supplierPaymentText(i: {
   supplierCardInstallments: number;
   supplierCardStartInstallment: number;
   supplierCardAccount: { name: string } | null;
+  commercialModel: string;
+  clientDirectCents: number;
+  priceCents: number;
+  ravCents: number;
+  duCents: number;
 }) {
+  // MISTO ("os dois"): parte direto ao fornecedor, o resto à agência (que paga o saldo ao fornecedor).
+  if (i.commercialModel !== "COMISSAO" && i.clientDirectCents > 0) {
+    const how = clientPayText(parseClientPays(i.clientPaymentsJson));
+    const agencyPart = Math.max(0, i.priceCents + i.ravCents + i.duCents - i.clientDirectCents);
+    const balance =
+      i.supplierPayment === "CARTAO_AGENCIA"
+        ? `a agência paga o saldo no cartão ${i.supplierCardAccount?.name ?? "da agência"}`
+        : i.supplierPayment === "A_VISTA"
+          ? `a agência paga o saldo à vista${i.supplierPayMethod ? ` · ${PAYMENT_METHODS.label(i.supplierPayMethod)}` : ""}`
+          : "a agência paga o saldo ao fornecedor (faturado)";
+    return `os dois: cliente paga ${formatBRL(i.clientDirectCents)} direto ao fornecedor${how ? ` · ${how}` : ""} e ${formatBRL(agencyPart)} à agência; ${balance}`;
+  }
   switch (i.supplierPayment) {
     case "CLIENTE_DIRETO":
     {

@@ -3,7 +3,7 @@ import { assertCan, can, today, type Ctx } from "../context";
 import { AppError } from "../errors";
 import { audit } from "../audit";
 import { saleInputSchema, refundSchema, type SaleParsed } from "./schemas";
-import { calculateSale, entryStatus, settlementPrincipal, supplierPayableMethod, supplierRemittance, validateSaleFinancials, type SellerCommissionRule } from "@/lib/finance";
+import { agencyPayableToSupplier, calculateSale, entryStatus, settlementPrincipal, supplierDirectSurplus, supplierPayableMethod, supplierRemittance, validateSaleFinancials, type SellerCommissionRule } from "@/lib/finance";
 import { PRODUCT_TYPES, REFUND_KINDS, type CommercialModel } from "@/lib/constants";
 import { addDays, addMonths, startOfMonth } from "@/lib/dates";
 import { applyBps, sum } from "@/lib/money";
@@ -17,6 +17,9 @@ import { settleEntryTx, reverseSettlementTx } from "./finance";
 import { findPaidCardBill, getCardBillsFor, paidBillBlockingReversal, planCardCharge } from "./cards";
 
 export type PlanItem = { key: string; dueDate: string; amountCents: number; method: string; description: string | null; payerClientId?: string | null };
+
+/** Produto do banco (commercialModel é String) visto como entrada das regras financeiras puras. */
+const finItem = <T extends { commercialModel: string }>(i: T) => ({ ...i, commercialModel: i.commercialModel as CommercialModel });
 
 // ---------------------------------------------------------------------------
 // Visibilidade
@@ -152,6 +155,7 @@ function supplierPaymentData(i: SaleParsed["items"][number]) {
     supplierCardStartInstallment: i.supplierCardStartInstallment,
     supplierCardFirstBillMonth: i.supplierCardFirstBillMonth,
     clientPaymentsJson: JSON.stringify(i.clientPayments ?? []),
+    clientDirectCents: i.clientDirectCents,
   };
 }
 
@@ -329,13 +333,17 @@ export async function syncConfirmedSale(tx: Tx, ctx: Ctx, saleId: string, opts?:
   // 2) Contas a pagar a fornecedores (custos dos itens em que a agência paga o fornecedor)
   // 2a) Compras no cartão da agência lançadas pela venda: refaz as que mudaram ANTES de mexer nas contas,
   //     senão a regra "valor menor que o já baixado" travaria a edição.
+  // Fornecedor pago no cartão da agência: o cartão recebe só o que a agência ainda repassa (no misto, já sem o que o cliente pagou direto).
   const cardItems = new Map(
-    sale.items.filter((i) => i.commercialModel !== "COMISSAO" && i.supplierPayment === "CARTAO_AGENCIA" && i.costCents > 0 && i.supplierCardAccountId).map((i) => [i.id, i]),
+    sale.items
+      .filter((i) => i.commercialModel !== "COMISSAO" && i.supplierPayment === "CARTAO_AGENCIA" && agencyPayableToSupplier(finItem(i)) > 0 && i.supplierCardAccountId)
+      .map((i) => [i.id, { ...i, costCents: agencyPayableToSupplier(finItem(i)) }]),
   );
   await reconcileCardPurchases(tx, ctx, sale, cardItems);
   const existingPay = await tx.payable.findMany({ where: { companyId: ctx.companyId, saleId, origin: "CUSTO_VENDA" } });
   const defaultSupplierDue = sale.tripStart && sale.tripStart > sale.saleDate ? addDays(sale.tripStart, -7) : addDays(sale.saleDate, 7);
-  const costItems = sale.items.filter((i) => i.commercialModel !== "COMISSAO" && i.costCents > 0);
+  // No misto, a conta a pagar é só o saldo (custo − o que o cliente pagou direto ao fornecedor); se o cliente cobriu tudo, não há conta a pagar.
+  const costItems = sale.items.filter((i) => i.commercialModel !== "COMISSAO" && agencyPayableToSupplier(finItem(i)) > 0);
   for (const item of costItems) {
     const key = `item:${item.id}:custo`;
     const paidNow = item.supplierPayment === "CARTAO_AGENCIA" || item.supplierPayment === "A_VISTA";
@@ -351,7 +359,7 @@ export async function syncConfirmedSale(tx: Tx, ctx: Ctx, saleId: string, opts?:
       [
         {
           sourceKey: key,
-          amountCents: item.costCents,
+          amountCents: agencyPayableToSupplier(finItem(item)),
           // no cartão é a data da compra e à vista a do pagamento: sem data, usa a da venda
           dueDate: item.supplierDueDate ?? (paidNow || defaultSupplierDue < sale.saleDate ? sale.saleDate : defaultSupplierDue),
           // a descrição do produto pode ser o pacote inteiro: na conta a pagar vai só o começo
@@ -401,7 +409,30 @@ export async function syncConfirmedSale(tx: Tx, ctx: Ctx, saleId: string, opts?:
       { origin: "COMISSAO_FORNECEDOR", saleId, supplierId: item.operatorId ?? item.supplierId },
     );
   }
-  const keptCommKeys = new Set(remits.map((r) => r.key));
+  // 3b) MISTO: cliente pagou ao fornecedor mais que o custo → saldo a receber do fornecedor (devolução/comissão)
+  const surplus = sale.items
+    .map((item) => ({ item, amount: supplierDirectSurplus(finItem(item)), key: `item:${item.id}:saldo_fornecedor` }))
+    .filter((r) => r.amount > 0);
+  for (const { item, amount, key } of surplus) {
+    const who = (item.operator ?? item.supplier)?.name ?? "fornecedor";
+    await syncEntries(
+      tx,
+      "receivable",
+      ctx,
+      existingSupComm.filter((r) => r.sourceKey === key),
+      [
+        {
+          sourceKey: key,
+          amountCents: amount,
+          dueDate: item.supplierDueDate ?? addDays(sale.tripEnd ?? sale.saleDate, 30),
+          description: `${sale.code} · Saldo a receber de ${who} (cliente pagou direto ao fornecedor)`,
+          category: "COMISSAO_FORNECEDOR",
+        },
+      ],
+      { origin: "COMISSAO_FORNECEDOR", saleId, supplierId: item.operatorId ?? item.supplierId },
+    );
+  }
+  const keptCommKeys = new Set([...remits.map((r) => r.key), ...surplus.map((r) => r.key)]);
   await syncEntries(tx, "receivable", ctx, existingSupComm.filter((r) => !keptCommKeys.has(r.sourceKey ?? "")), [], {});
 
   // 4) Comissão do vendedor: um registro de comissão + uma conta a pagar (sem duplicar despesa)
@@ -904,6 +935,7 @@ export async function duplicateSale(ctx: Ctx, id: string) {
       supplierPayMethod: i.supplierPayMethod,
       supplierCardAccountId: i.supplierCardAccountId && activeCards.has(i.supplierCardAccountId) ? i.supplierCardAccountId : null,
       supplierCardInstallments: i.supplierCardInstallments,
+      clientDirectCents: i.clientDirectCents,
     })),
     payments: plan.map((p) => ({ ...p, key: newKey(), dueDate: today(ctx) })),
     passengers: [],

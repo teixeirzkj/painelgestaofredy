@@ -337,7 +337,8 @@ model SaleItem {
   supplierCardInstallments     Int               @default(1) // CARTAO_AGENCIA: parcelas na fatura
   supplierCardStartInstallment Int               @default(1) // CARTAO_AGENCIA, venda antiga: parcela em que a compra está (1 = compra nova)
   supplierCardFirstBillMonth   String? // CARTAO_AGENCIA, venda antiga: fatura (AAAA-MM) da 1ª parcela lançada
-  clientPaymentsJson           String            @default("[]") // CLIENTE_DIRETO: formas com que o cliente paga o fornecedor [{method, amountCents, installments, note}] (só informativo, vai para o contrato)
+  clientPaymentsJson           String            @default("[]") // CLIENTE_DIRETO e MISTO: formas com que o cliente paga o fornecedor [{method, amountCents, installments, note}] (só informativo, vai para o contrato)
+  clientDirectCents            Int               @default(0) // MISTO ("os dois"): parte do valor que o cliente paga direto ao fornecedor (não passa pelo caixa da agência). 0 = modo normal
   locator                      String?
   mondeProductId               String? // id do produto da venda no Monde (importação)
   sortOrder                    Int               @default(0)

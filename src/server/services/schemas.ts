@@ -84,6 +84,8 @@ export const saleItemSchema = z.object({
     )
     .max(6, "No máximo 6 formas de pagamento.")
     .default([]),
+  // MISTO ("os dois"): parte do valor que o cliente paga direto ao fornecedor (o resto é cobrado pela agência)
+  clientDirectCents: cents.default(0),
 })
   .transform((i) => normalizeSupplierPayment(i))
   .superRefine((i, c) => {

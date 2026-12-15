@@ -67,6 +67,8 @@ type Item = {
   autoRule?: boolean;
   /** só na tela: compra antiga no cartão (já tem parcelas pagas antes do sistema) */
   cardOld?: boolean;
+  /** só na tela: "Os dois" selecionado (o servidor deduz pelo clientDirectCents > 0) */
+  mixed?: boolean;
 } & SupplierPayFields;
 /** Como a agência paga o fornecedor (vazio = não escolhido). */
 type SupplierPayFields = {
@@ -77,6 +79,8 @@ type SupplierPayFields = {
   supplierCardStartInstallment: number;
   supplierCardFirstBillMonth: string;
   clientPayments: ClientPay[];
+  /** MISTO ("os dois"): parte do valor que o cliente paga direto ao fornecedor. */
+  clientDirectCents: number;
 };
 type AgencyCard = { id: string; name: string; closingDay: number | null; dueDay: number | null; ready: boolean };
 type Payment = { key: string; dueDate: string; amountCents: number; method: string; description?: string | null; payerClientId?: string | null };
@@ -136,6 +140,7 @@ const blankItem = (patch: Partial<Item> = {}): Item => ({
   supplierCardStartInstallment: 1,
   supplierCardFirstBillMonth: "",
   clientPayments: [],
+  clientDirectCents: 0,
   ...(Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as Partial<Item>),
 });
 
@@ -143,6 +148,7 @@ const blankItem = (patch: Partial<Item> = {}): Item => ({
 function itemFromInitial(i: SaleFormInitial["items"][number]): Item {
   const item = blankItem({ ...i, autoRule: false });
   if (item.commercialModel === "COMISSAO") item.supplierPayment = "CLIENTE_DIRETO";
+  item.mixed = item.commercialModel !== "COMISSAO" && item.clientDirectCents > 0;
   item.cardOld = item.supplierCardInstallments > 1 && (item.supplierCardStartInstallment > 1 || !!item.supplierCardFirstBillMonth);
   return item;
 }
@@ -433,6 +439,7 @@ export function SaleForm({
           duCents: i.duCents,
           overCents: i.overCents,
           cardFeeCents: i.commercialModel === "COMISSAO" ? i.cardFeeCents : 0,
+          clientDirectCents: i.mixed && i.commercialModel !== "COMISSAO" ? i.clientDirectCents : 0,
         })),
         fees,
         discount,
@@ -502,6 +509,19 @@ export function SaleForm({
     updateItem(i.uid, patch);
   }
 
+  /** Troca o modo "quem recebe o dinheiro do cliente": a agência, o fornecedor ou os dois (misto). */
+  function changePayMode(i: Item, nextMode: "AGENCIA" | "FORNECEDOR" | "MISTO") {
+    if (nextMode === "FORNECEDOR") {
+      updateItem(i.uid, { mixed: false, clientDirectCents: 0, supplierPayment: "CLIENTE_DIRETO", commercialModel: "COMISSAO" });
+      return;
+    }
+    const patch: Partial<Item> = { mixed: nextMode === "MISTO" };
+    if (i.commercialModel === "COMISSAO") patch.commercialModel = "INTERMEDIACAO";
+    if (i.supplierPayment === "CLIENTE_DIRETO") patch.supplierPayment = "FATURADO";
+    if (nextMode === "AGENCIA") patch.clientDirectCents = 0;
+    updateItem(i.uid, patch);
+  }
+
   /** Liga/desliga "compra antiga" no cartão: sugere a fatura em aberto hoje. */
   function toggleCardOld(i: Item, on: boolean) {
     const card = agencyCards.find((c) => c.id === i.supplierCardAccountId);
@@ -553,25 +573,29 @@ export function SaleForm({
       intermediaryId: g.intermediaryId || null,
       intermediaryCommissionCents: g.intermediaryId ? interComm : 0,
       commission,
-      items: items.map(({ uid: _uid, autoRule: _a, cardOld, ...i }) => ({
-        ...i,
-        id: i.id ?? null,
-        supplierId: i.supplierId || null,
-        operatorId: i.operatorId || null,
-        supplierDueDate: i.supplierDueDate || null,
-        supplierPayMethod: i.supplierPayment === "A_VISTA" ? i.supplierPayMethod || null : null,
-        supplierCardAccountId: i.supplierPayment === "CARTAO_AGENCIA" ? i.supplierCardAccountId || null : null,
-        supplierCardInstallments: i.supplierPayment === "CARTAO_AGENCIA" ? i.supplierCardInstallments : 1,
-        supplierCardStartInstallment: i.supplierPayment === "CARTAO_AGENCIA" && cardOld && i.supplierCardInstallments > 1 ? i.supplierCardStartInstallment : 1,
-        supplierCardFirstBillMonth: i.supplierPayment === "CARTAO_AGENCIA" && cardOld && i.supplierCardInstallments > 1 ? i.supplierCardFirstBillMonth || null : null,
-        clientPayments:
-          i.supplierPayment === "CLIENTE_DIRETO"
+      items: items.map(({ uid: _uid, autoRule: _a, cardOld, mixed, ...i }) => {
+        const isMixed = !!mixed && i.commercialModel !== "COMISSAO";
+        const directToSupplier = i.supplierPayment === "CLIENTE_DIRETO" || isMixed;
+        return {
+          ...i,
+          id: i.id ?? null,
+          supplierId: i.supplierId || null,
+          operatorId: i.operatorId || null,
+          supplierDueDate: i.supplierDueDate || null,
+          supplierPayMethod: i.supplierPayment === "A_VISTA" ? i.supplierPayMethod || null : null,
+          supplierCardAccountId: i.supplierPayment === "CARTAO_AGENCIA" ? i.supplierCardAccountId || null : null,
+          supplierCardInstallments: i.supplierPayment === "CARTAO_AGENCIA" ? i.supplierCardInstallments : 1,
+          supplierCardStartInstallment: i.supplierPayment === "CARTAO_AGENCIA" && cardOld && i.supplierCardInstallments > 1 ? i.supplierCardStartInstallment : 1,
+          supplierCardFirstBillMonth: i.supplierPayment === "CARTAO_AGENCIA" && cardOld && i.supplierCardInstallments > 1 ? i.supplierCardFirstBillMonth || null : null,
+          clientPayments: directToSupplier
             ? i.clientPayments.map((p) => ({ method: p.method, amountCents: i.clientPayments.length > 1 ? p.amountCents : 0, installments: canSplit(p.method) ? p.installments : 1, note: p.note || null }))
             : [],
-        costCents: i.commercialModel === "COMISSAO" ? 0 : i.costCents,
-        supplierCommissionCents: i.commercialModel === "COMISSAO" ? i.supplierCommissionCents : 0,
-        cardFeeCents: i.commercialModel === "COMISSAO" ? i.cardFeeCents : 0,
-      })),
+          clientDirectCents: isMixed ? i.clientDirectCents : 0,
+          costCents: i.commercialModel === "COMISSAO" ? 0 : i.costCents,
+          supplierCommissionCents: i.commercialModel === "COMISSAO" ? i.supplierCommissionCents : 0,
+          cardFeeCents: i.commercialModel === "COMISSAO" ? i.cardFeeCents : 0,
+        };
+      }),
       payments: payments.map((p) => ({ key: p.key, dueDate: p.dueDate, amountCents: p.amountCents, method: p.method, description: p.description ?? null, payerClientId: p.payerClientId || null })),
       passengers: passengers.filter((p) => p.name.trim()).map(({ uid: _u, ...p }) => ({ ...p, clientId: p.clientId || null })),
       confirm,
@@ -723,6 +747,7 @@ export function SaleForm({
             {items.map((i, idx) => {
               const rule = pickRule(rules, i.operatorId || i.supplierId, i.productType) ?? pickRule(rules, i.supplierId, i.productType);
               const extras = i.ravCents + i.duCents + i.overCents + i.cardFeeCents > 0 || !!i.operatorId || !!i.locator || !!i.supplierDueDate;
+              const mode: "AGENCIA" | "FORNECEDOR" | "MISTO" = i.supplierPayment === "CLIENTE_DIRETO" ? "FORNECEDOR" : i.mixed ? "MISTO" : "AGENCIA";
               return (
                 <div key={i.uid} className="rounded-xl border border-line bg-slate-50/30 p-4">
                   <div className="mb-3 flex items-center justify-between gap-2">
@@ -759,19 +784,20 @@ export function SaleForm({
                     </Field>
                     <div className="flex min-w-0 flex-col gap-1.5 sm:col-span-2">
                       <span className="text-xs font-medium text-slate-700">Quem recebe o dinheiro do cliente?</span>
-                      <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Quem recebe o dinheiro do cliente">
-                        {[
-                          { direct: false, label: "A agência", sub: "o cliente paga a agência" },
-                          { direct: true, label: "O fornecedor", sub: "o cliente paga direto a ele" },
-                        ].map((o) => {
-                          const on = (i.supplierPayment === "CLIENTE_DIRETO") === o.direct;
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Quem recebe o dinheiro do cliente">
+                        {([
+                          { value: "AGENCIA", label: "A agência", sub: "o cliente paga a agência" },
+                          { value: "FORNECEDOR", label: "O fornecedor", sub: "o cliente paga direto a ele" },
+                          { value: "MISTO", label: "Os dois", sub: "parte à agência, parte ao fornecedor" },
+                        ] as const).map((o) => {
+                          const on = mode === o.value;
                           return (
                             <button
-                              key={o.label}
+                              key={o.value}
                               type="button"
                               role="radio"
                               aria-checked={on}
-                              onClick={() => !on && changeSupplierPayment(i, o.direct ? "CLIENTE_DIRETO" : "FATURADO")}
+                              onClick={() => !on && changePayMode(i, o.value)}
                               className={cn(
                                 "rounded-xl border px-3 py-2 text-left transition",
                                 on ? "border-brand-500 bg-brand-25 ring-2 ring-brand-100" : "border-line bg-white hover:border-brand-200",
@@ -784,17 +810,24 @@ export function SaleForm({
                         })}
                       </div>
                       {i.supplierPayment !== "CLIENTE_DIRETO" && (
-                        <Select value={i.supplierPayment} onChange={(e) => changeSupplierPayment(i, e.target.value as SupplierPayment)} aria-label="Como a agência paga o fornecedor">
-                          {SUPPLIER_PAYMENTS.values
-                            .filter((v) => v !== "CLIENTE_DIRETO")
-                            .map((v) => (
-                              <option key={v} value={v}>
-                                {SUPPLIER_PAYMENTS.label(v)}
-                              </option>
-                            ))}
-                        </Select>
+                        <label className="mt-1 flex flex-col gap-1 text-xs text-muted">
+                          {mode === "MISTO" ? "Como a agência paga o saldo ao fornecedor" : "Como a agência paga o fornecedor"}
+                          <Select value={i.supplierPayment} onChange={(e) => changeSupplierPayment(i, e.target.value as SupplierPayment)} aria-label="Como a agência paga o fornecedor">
+                            {SUPPLIER_PAYMENTS.values
+                              .filter((v) => v !== "CLIENTE_DIRETO")
+                              .map((v) => (
+                                <option key={v} value={v}>
+                                  {SUPPLIER_PAYMENTS.label(v)}
+                                </option>
+                              ))}
+                          </Select>
+                        </label>
                       )}
-                      <span className="text-xs text-muted">{SUPPLIER_PAYMENT_HELP[i.supplierPayment]}</span>
+                      <span className="text-xs text-muted">
+                        {mode === "MISTO"
+                          ? "O cliente paga parte direto ao fornecedor (ex.: cartão na operadora) e parte à agência (ex.: Pix/entrada). A receita e o lucro do produto não mudam."
+                          : SUPPLIER_PAYMENT_HELP[i.supplierPayment]}
+                      </span>
                     </div>
                     <Field label={i.supplierPayment === "CLIENTE_DIRETO" ? "Valor que o cliente paga ao fornecedor (R$)" : "Valor vendido ao cliente (R$)"} required error={err(`items.${idx}.priceCents`)} hint="o preço total deste produto para o cliente">
                       <MoneyInput value={i.priceCents} onChange={(v) => updateItem(i.uid, { priceCents: v })} />
@@ -822,7 +855,24 @@ export function SaleForm({
                     )}
                   </div>
                   {i.supplierPayment === "CLIENTE_DIRETO" && <ClientPaysEditor item={i} onChange={(clientPayments) => updateItem(i.uid, { clientPayments })} />}
-                  <ItemMoneySummary item={i} supplierName={tourSuppliers.find((s) => s.id === i.supplierId)?.name} />
+                  {mode === "MISTO" && (
+                    <div className="mt-3 space-y-3 rounded-lg border border-brand-100 bg-brand-25 p-3">
+                      <p className="text-xs font-medium text-brand-800">
+                        Divida o valor cobrado do cliente ({formatBRL(itemCharge(i))}) entre as duas formas — um campo preenche o outro.
+                      </p>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <Field label="Pago à agência (R$)" hint="Pix, entrada, taxa… gera parcelas a receber">
+                          <MoneyInput value={Math.max(0, itemCharge(i) - i.clientDirectCents)} onChange={(vv) => updateItem(i.uid, { clientDirectCents: Math.max(0, itemCharge(i) - vv) })} />
+                        </Field>
+                        <Field label="Pago direto ao fornecedor (R$)" error={err(`items.${idx}.clientDirectCents`)} hint="ex.: cartão no sistema da operadora">
+                          <MoneyInput value={i.clientDirectCents} onChange={(vv) => updateItem(i.uid, { clientDirectCents: vv })} />
+                        </Field>
+                      </div>
+                      <MixedBalanceNote item={i} />
+                      <ClientPaysEditor item={i} expected={i.clientDirectCents} onChange={(clientPayments) => updateItem(i.uid, { clientPayments })} />
+                    </div>
+                  )}
+                  {mode !== "MISTO" && <ItemMoneySummary item={i} supplierName={tourSuppliers.find((s) => s.id === i.supplierId)?.name} />}
                   {i.supplierPayment === "A_VISTA" && (
                     <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                       <Field label="Como a agência pagou" required error={err(`items.${idx}.supplierPayMethod`)}>
@@ -843,7 +893,9 @@ export function SaleForm({
                   {i.supplierPayment === "CARTAO_AGENCIA" &&
                     (() => {
                       const card = agencyCards.find((c) => c.id === i.supplierCardAccountId);
-                      const preview = cardPreview(i, card, g.saleDate);
+                      // No misto, o cartão da agência cobre só o saldo (custo − o que o cliente paga direto).
+                      const cardItem = mode === "MISTO" ? { ...i, costCents: Math.max(0, i.costCents - i.clientDirectCents) } : i;
+                      const preview = cardPreview(cardItem, card, g.saleDate);
                       return (
                         <div className="mt-3 rounded-lg border border-brand-100 bg-brand-25 p-3">
                           {agencyCards.length === 0 ? (
@@ -1406,7 +1458,7 @@ function PercentInput({ bps, onChange, disabled }: { bps: number; onChange: (bps
  * Como o cliente paga o fornecedor (pagamento direto): uma ou mais formas — cartão + pontos, cartão + pix...
  * Com uma forma só, ela vale para o valor todo; com duas, mudar o valor de uma ajusta a outra.
  */
-function ClientPaysEditor({ item: i, onChange }: { item: Item; onChange: (list: ClientPay[]) => void }) {
+function ClientPaysEditor({ item: i, onChange, expected = i.priceCents }: { item: Item; onChange: (list: ClientPay[]) => void; expected?: number }) {
   const list = i.clientPayments;
   const multi = list.length > 1;
   const total = sum(list.map((p) => p.amountCents));
@@ -1414,14 +1466,14 @@ function ClientPaysEditor({ item: i, onChange }: { item: Item; onChange: (list: 
     let next = list.map((p, k) => (k === idx ? { ...p, ...patch } : p));
     if (patch.amountCents !== undefined && next.length === 2) {
       const other = 1 - idx;
-      next = next.map((p, k) => (k === other ? { ...p, amountCents: Math.max(0, i.priceCents - (patch.amountCents ?? 0)) } : p));
+      next = next.map((p, k) => (k === other ? { ...p, amountCents: Math.max(0, expected - (patch.amountCents ?? 0)) } : p));
     }
     onChange(next);
   };
   const add = () => {
     if (!list.length) return onChange([{ method: "CARTAO_CREDITO", amountCents: 0, installments: 1, note: "" }]);
-    const base = list.length === 1 ? [{ ...list[0], amountCents: i.priceCents }] : list;
-    onChange([...base, { method: "PIX", amountCents: Math.max(0, i.priceCents - sum(base.map((p) => p.amountCents))), installments: 1, note: "" }]);
+    const base = list.length === 1 ? [{ ...list[0], amountCents: expected }] : list;
+    onChange([...base, { method: "PIX", amountCents: Math.max(0, expected - sum(base.map((p) => p.amountCents))), installments: 1, note: "" }]);
   };
   return (
     <div className="mt-3 rounded-lg border border-line bg-white p-3">
@@ -1430,8 +1482,8 @@ function ClientPaysEditor({ item: i, onChange }: { item: Item; onChange: (list: 
           Como o cliente paga o fornecedor <span className="font-normal text-muted">· vai para o contrato</span>
         </span>
         {multi && (
-          <span className={cn("text-xs tabular", total > i.priceCents ? "text-amber-800" : "text-muted")}>
-            Somando as formas: {formatBRL(total)} de {formatBRL(i.priceCents)}
+          <span className={cn("text-xs tabular", total > expected ? "text-amber-800" : "text-muted")}>
+            Somando as formas: {formatBRL(total)} de {formatBRL(expected)}
           </span>
         )}
       </div>
@@ -1485,6 +1537,40 @@ function ClientPaysEditor({ item: i, onChange }: { item: Item; onChange: (list: 
       )}
       {list.length > 0 && <p className="mt-2 text-xs text-muted">No contrato: “{clientPayText(list)}”</p>}
     </div>
+  );
+}
+
+/** MISTO: frase-resumo do que a agência ainda repassa ao fornecedor (ou tem a receber dele). */
+function MixedBalanceNote({ item: i }: { item: Item }) {
+  const charge = itemCharge(i);
+  const agencyPart = Math.max(0, charge - i.clientDirectCents);
+  const net = Math.max(0, i.costCents - i.clientDirectCents);
+  const surplus = Math.max(0, i.clientDirectCents - i.costCents);
+  if (i.clientDirectCents <= 0)
+    return <p className="rounded-lg bg-amber-50 px-3 py-2 text-[13px] text-amber-800">Informe quanto o cliente paga direto ao fornecedor (senão é só “A agência”).</p>;
+  if (i.clientDirectCents > charge)
+    return (
+      <p className="rounded-lg bg-amber-50 px-3 py-2 text-[13px] text-amber-800">
+        O valor pago direto ao fornecedor não pode passar do cobrado do cliente ({formatBRL(charge)}).
+      </p>
+    );
+  return (
+    <p className="rounded-lg bg-white px-3 py-2 text-[13px] text-slate-700">
+      O cliente paga <b className="tabular">{formatBRL(agencyPart)}</b> à agência e <b className="tabular">{formatBRL(i.clientDirectCents)}</b> direto ao fornecedor.{" "}
+      {i.costCents <= 0 ? (
+        "Informe o custo do fornecedor para calcular o repasse."
+      ) : net > 0 ? (
+        <>
+          A agência ainda repassa <b className="tabular">{formatBRL(net)}</b> ao fornecedor.
+        </>
+      ) : surplus > 0 ? (
+        <>
+          O fornecedor devolve <b className="tabular">{formatBRL(surplus)}</b> à agência (o cliente pagou a ele mais que o custo).
+        </>
+      ) : (
+        "A agência não repassa nada: o cliente cobriu todo o custo direto."
+      )}
+    </p>
   );
 }
 
