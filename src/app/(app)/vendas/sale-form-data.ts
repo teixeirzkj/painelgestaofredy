@@ -110,6 +110,8 @@ export async function editSaleFormData(ctx: Ctx, id: string) {
       supplierCardFirstBillMonth: i.supplierCardFirstBillMonth ?? "",
       clientPayments: parseClientPays(i.clientPaymentsJson),
       clientDirectCents: i.clientDirectCents,
+      supplierPaidCents: i.supplierPaidCents,
+      supplierRefundDueDate: i.supplierRefundDueDate ?? "",
     })),
     payments: sale.plan,
     passengers: sale.passengers.map((p) => ({

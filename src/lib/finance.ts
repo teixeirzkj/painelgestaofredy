@@ -50,6 +50,8 @@ export type SaleItemInput = {
   cardFeeCents?: number;
   /** MISTO: parte do valor que o cliente paga direto ao fornecedor (0 = modo normal). */
   clientDirectCents?: number;
+  /** Valor realmente pago ao fornecedor (null/undefined = não informado = usa o previsto). */
+  supplierPaidCents?: number | null;
 };
 
 export type SaleTotals = {
@@ -60,9 +62,10 @@ export type SaleTotals = {
   intermediaryCommissionCents: number;
   sellerCommissionCents: number;
   grossProfitCents: number;
+  supplierBonusCents: number;
+  supplierReceivableCents: number;
   marginBps: number;
 };
-
 export type SellerCommissionRule =
   | { mode: "VALOR"; amountCents: number }
   | { mode: "PERCENTUAL"; bps: number }; // % sobre o lucro antes da comissão do vendedor
@@ -92,12 +95,47 @@ export function supplierDirectSurplus(i: SaleItemInput): number {
   return Math.max(0, itemClientDirect(i) - i.costCents);
 }
 
+/** Valor informado como pago ao fornecedor. Só vale quando a agência paga algo (não-Comissão e previsto > 0); senão, null. */
+export function itemSupplierPaid(i: SaleItemInput): number | null {
+  if (i.commercialModel === "COMISSAO") return null;
+  if (agencyPayableToSupplier(i) <= 0) return null;
+  if (i.supplierPaidCents == null) return null;
+  return Math.max(0, i.supplierPaidCents);
+}
+
+/** Conta a pagar do fornecedor neste produto: o valor informado como pago, ou o previsto quando não há. */
+export function supplierPayableAmount(i: SaleItemInput): number {
+  return itemSupplierPaid(i) ?? agencyPayableToSupplier(i);
+}
+
+/** Bonificação do fornecedor: a agência pagou menos que o previsto; a diferença é receita/lucro extra (o custo não muda). */
+export function supplierBonusCents(i: SaleItemInput): number {
+  const paid = itemSupplierPaid(i);
+  return paid == null ? 0 : Math.max(0, agencyPayableToSupplier(i) - paid);
+}
+
+/** A agência pagou mais que o previsto: a diferença vira a receber do fornecedor (não muda o lucro). */
+export function supplierOverpayCents(i: SaleItemInput): number {
+  const paid = itemSupplierPaid(i);
+  return paid == null ? 0 : Math.max(0, paid - agencyPayableToSupplier(i));
+}
+
+/** Total a receber do fornecedor neste produto: saldo do misto (cliente pagou a mais) + pagamento a mais da agência (mutuamente exclusivos). */
+export function supplierReceivableCents(i: SaleItemInput): number {
+  return supplierDirectSurplus(i) + supplierOverpayCents(i);
+}
+
 /** Taxas e incentivos que são receita da agência em qualquer modelo. */
 function itemFees(i: SaleItemInput): number {
   return v(i.ravCents) + v(i.duCents) + v(i.overCents);
 }
 
 export function itemRevenue(i: SaleItemInput): number {
+  return itemRevenueBase(i) + supplierBonusCents(i);
+}
+
+/** Receita do produto sem a bonificação do fornecedor (base dos modelos comerciais). */
+function itemRevenueBase(i: SaleItemInput): number {
   switch (i.commercialModel) {
     case "INTERMEDIACAO":
       return i.priceCents - i.costCents + itemFees(i);
@@ -142,6 +180,8 @@ export function calculateSale(
     intermediaryCommissionCents,
     sellerCommissionCents,
     grossProfitCents,
+    supplierBonusCents: sum(items.map(supplierBonusCents)),
+    supplierReceivableCents: sum(items.map(supplierReceivableCents)),
     marginBps: ratioBps(grossProfitCents, grossCents),
   };
 }
@@ -220,6 +260,10 @@ export type SupplierPaymentFields = {
   clientPayments?: ClientPay[];
   /** MISTO: parte paga direto ao fornecedor (só nos modelos em que a agência recebe parte). */
   clientDirectCents?: number | null;
+  /** Valor realmente pago ao fornecedor (null = não informado). */
+  supplierPaidCents?: number | null;
+  /** Vencimento do "a receber do fornecedor" quando a agência paga a mais. */
+  supplierRefundDueDate?: string | null;
 };
 
 /**
@@ -240,11 +284,15 @@ export function normalizeSupplierPayment<T extends SupplierPaymentFields>(i: T) 
   const clientDirectCents = commercialModel === "COMISSAO" ? 0 : Math.max(0, v(i.clientDirectCents ?? undefined));
   const mixed = commercialModel !== "COMISSAO" && clientDirectCents > 0;
   const keepClientPays = pay === "CLIENTE_DIRETO" || mixed;
+  const supplierPaidCents = commercialModel === "COMISSAO" || i.supplierPaidCents == null ? null : Math.max(0, i.supplierPaidCents);
+  const supplierRefundDueDate = commercialModel === "COMISSAO" ? null : i.supplierRefundDueDate || null;
   return {
     ...i,
     commercialModel,
     supplierPayment: pay,
     clientDirectCents,
+    supplierPaidCents,
+    supplierRefundDueDate,
     supplierPayMethod: pay === "A_VISTA" ? i.supplierPayMethod || null : null,
     supplierCardAccountId: card ? i.supplierCardAccountId || null : null,
     supplierCardInstallments: card ? Math.min(Math.max(i.supplierCardInstallments || 1, 1), 24) : 1,

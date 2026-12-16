@@ -124,6 +124,8 @@ export const updateSaleAction = async (id: string, input: unknown) => act((ctx) 
 export const cancelSaleAction = async (id: string, reason: string, opts?: { reverseCardCharges?: boolean }) =>
   act((ctx) => sales.cancelSale(ctx, id, reason, { reverseCardCharges: !!opts?.reverseCardCharges }), "Venda cancelada.");
 export const duplicateSaleAction = async (id: string) => act((ctx) => sales.duplicateSale(ctx, id), "Venda duplicada como rascunho.");
+export const paySupplierAction = async (saleId: string, input: unknown) =>
+  act((ctx) => (dispatchSoon(ctx.companyId), sales.paySupplier(ctx, saleId, input)), "Pagamento ao fornecedor registrado.");
 export const updateReservationAction = async (id: string, data: { status: string; locator: string | null; notes: string | null }) =>
   act(async (ctx) => {
     const r = await prisma.reservation.findFirst({ where: { id, companyId: ctx.companyId, sale: sales.saleScope(ctx) }, include: { sale: { select: { sellerId: true } } } });

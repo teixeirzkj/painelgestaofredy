@@ -43,7 +43,7 @@ import {
 import { billMonthLabel, billMonthOf, cardPlan } from "@/lib/card-bills";
 import { cn, formatDocument, newKey, shortText } from "@/lib/utils";
 import { AiImport } from "./ai-import";
-import { CLIENT_PAY_METHODS, CLIENT_PAY_METHOD_VALUES, canSplit, clientPayText, type ClientPay } from "@/lib/client-pay";
+import { CLIENT_PAY_METHODS, CLIENT_PAY_METHOD_VALUES, CLIENT_PAYMENTS_MAX, canSplit, clientPayText, type ClientPay } from "@/lib/client-pay";
 import type { SaleExtraction } from "@/server/services/ai-extract";
 
 type Item = {
@@ -81,6 +81,10 @@ type SupplierPayFields = {
   clientPayments: ClientPay[];
   /** MISTO ("os dois"): parte do valor que o cliente paga direto ao fornecedor. */
   clientDirectCents: number;
+  /** Valor realmente pago ao fornecedor (null = não informado = usa o previsto). */
+  supplierPaidCents: number | null;
+  /** Vencimento do "a receber do fornecedor" quando a agência paga a mais (ISO; "" = regra do over). */
+  supplierRefundDueDate: string;
 };
 type AgencyCard = { id: string; name: string; closingDay: number | null; dueDay: number | null; ready: boolean };
 type Payment = { key: string; dueDate: string; amountCents: number; method: string; description?: string | null; payerClientId?: string | null };
@@ -141,6 +145,8 @@ const blankItem = (patch: Partial<Item> = {}): Item => ({
   supplierCardFirstBillMonth: "",
   clientPayments: [],
   clientDirectCents: 0,
+  supplierPaidCents: null,
+  supplierRefundDueDate: "",
   ...(Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as Partial<Item>),
 });
 
@@ -443,6 +449,7 @@ export function SaleForm({
           overCents: i.overCents,
           cardFeeCents: i.commercialModel === "COMISSAO" ? i.cardFeeCents : 0,
           clientDirectCents: i.mixed && i.commercialModel !== "COMISSAO" ? i.clientDirectCents : 0,
+          supplierPaidCents: i.supplierPaidCents,
         })),
         fees,
         discount,
@@ -598,6 +605,8 @@ export function SaleForm({
             ? i.clientPayments.map((p) => ({ method: p.method, amountCents: i.clientPayments.length > 1 ? p.amountCents : 0, installments: canSplit(p.method) ? p.installments : 1, note: p.note || null }))
             : [],
           clientDirectCents: isMixed ? i.clientDirectCents : 0,
+          supplierPaidCents: i.commercialModel === "COMISSAO" ? null : i.supplierPaidCents,
+          supplierRefundDueDate: i.supplierRefundDueDate || null,
           costCents: i.commercialModel === "COMISSAO" ? 0 : i.costCents,
           supplierCommissionCents: i.commercialModel === "COMISSAO" ? i.supplierCommissionCents : 0,
           cardFeeCents: i.commercialModel === "COMISSAO" ? i.cardFeeCents : 0,
@@ -967,6 +976,54 @@ export function SaleForm({
                             <p className="mt-2 text-xs text-amber-800">
                               Este custo já está na fatura do cartão. Se mudar valor, cartão ou parcelas, o sistema ajusta a fatura (desde que ela ainda não tenha sido paga).
                             </p>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  {i.supplierPayment !== "CLIENTE_DIRETO" &&
+                    i.commercialModel !== "COMISSAO" &&
+                    (() => {
+                      const previsto = Math.max(0, i.costCents - (i.mixed ? i.clientDirectCents : 0));
+                      if (previsto <= 0) return null;
+                      const paid = i.supplierPaidCents;
+                      const bonus = paid != null && paid < previsto ? previsto - paid : 0;
+                      const extra = paid != null && paid > previsto ? paid - previsto : 0;
+                      return (
+                        <div className="mt-3 rounded-lg border border-brand-100 bg-brand-25 p-3">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <p className="text-sm font-medium text-brand-800">Valor pago ao fornecedor</p>
+                              <p className="text-xs text-muted">Previsto a pagar: {formatBRL(previsto)}. Deixe desligado para usar o previsto (como hoje).</p>
+                            </div>
+                            <label className="flex items-center gap-2 text-[13px] text-slate-700">
+                              <input
+                                type="checkbox"
+                                checked={paid != null}
+                                onChange={(e) => updateItem(i.uid, { supplierPaidCents: e.target.checked ? previsto : null, supplierRefundDueDate: "" })}
+                              />
+                              Informar valor pago
+                            </label>
+                          </div>
+                          {paid != null && (
+                            <>
+                              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                                <Field label="Valor pago ao fornecedor (R$)" error={err(`items.${idx}.supplierPaidCents`)}>
+                                  <MoneyInput value={paid} onChange={(v) => updateItem(i.uid, { supplierPaidCents: v })} />
+                                </Field>
+                                {extra > 0 && (
+                                  <Field label="Receber do fornecedor em" hint="vencimento do valor pago a mais; vazio usa a regra do over">
+                                    <Input type="date" value={i.supplierRefundDueDate} onChange={(e) => updateItem(i.uid, { supplierRefundDueDate: e.target.value })} />
+                                  </Field>
+                                )}
+                              </div>
+                              <p className="mt-2 text-xs text-brand-700">
+                                {bonus > 0
+                                  ? `Bonificação do fornecedor: ${formatBRL(bonus)} — entra no lucro da agência (não muda o custo).`
+                                  : extra > 0
+                                    ? `A receber do fornecedor: ${formatBRL(extra)} — a agência pagou a mais; o lucro não muda.`
+                                    : "Igual ao previsto."}
+                              </p>
+                            </>
                           )}
                         </div>
                       );
@@ -1372,8 +1429,10 @@ export function SaleForm({
           <dl className="space-y-2.5 p-5 text-sm">
             <Row label="A receber do cliente (agência)" value={formatBRL(totals.clientPayableCents)} />
             <Row label="Repasses a fornecedores" value={formatBRL(totals.costCents)} />
+            {totals.supplierReceivableCents > 0 && <Row label="A receber de fornecedores" value={formatBRL(totals.supplierReceivableCents)} />}
             {ravDu > 0 && <Row label="Taxas RAV/DU" value={formatBRL(ravDu)} />}
             {showMargin && over > 0 && <Row label="Over (incentivos)" value={formatBRL(over)} />}
+            {showMargin && totals.supplierBonusCents > 0 && <Row label="Bonificação de fornecedores" value={formatBRL(totals.supplierBonusCents)} />}
             {showMargin && <Row label="Receita da agência" value={formatBRL(totals.agencyRevenueCents)} strong />}
             <Row label="Comissão do vendedor" value={formatBRL(totals.sellerCommissionCents)} />
             {totals.intermediaryCommissionCents > 0 && <Row label="Comissão do intermediário" value={formatBRL(totals.intermediaryCommissionCents)} />}
@@ -1537,7 +1596,7 @@ function ClientPaysEditor({ item: i, onChange, expected = i.priceCents }: { item
           ))}
         </div>
       )}
-      {list.length < 6 && (
+      {list.length < CLIENT_PAYMENTS_MAX && (
         <button type="button" onClick={add} className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-brand-600 hover:text-brand-700">
           <Plus className="h-3.5 w-3.5" /> {list.length ? "Outra forma de pagamento (ex.: cartão + pontos)" : "Informar como o cliente paga"}
         </button>

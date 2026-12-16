@@ -6,6 +6,7 @@ import { can, today } from "@/server/context";
 import { getSale, getSaleAudit } from "@/server/services/sales";
 import { contractNeverSent, effectiveContract } from "@/server/services/contracts";
 import { supplierOptions } from "@/server/services/registry";
+import { listAccounts } from "@/server/services/finance";
 import { Card, CardHeader, DataList, LinkButton, Notice, PageHeader, Table, Td, Th, Badge } from "@/components/ui";
 import { ExpandableText } from "@/components/ui/client";
 import { ContractStatusBadge, EntryStatusBadge, FinancialStatusBadge, SaleStatusBadge } from "@/components/status";
@@ -24,6 +25,7 @@ import { FlightsPanel } from "./flights-panel";
 import { listSaleFlights } from "@/server/services/flights";
 import { PrepareContractButton } from "./prepare-contract";
 import { RefundButton, TripLink } from "./sale-extras";
+import { PaySupplierButton } from "./pagar-fornecedor";
 import { RequestEditButton } from "../../solicitacoes/review-client";
 import { NewCreditButton } from "../../creditos/credit-client";
 
@@ -37,6 +39,7 @@ const ACTION_LABEL: Record<string, string> = {
   "venda.cancelada": "Venda cancelada",
   "venda.ajuste_registrado": "Reembolso/multa registrado",
   "venda.fornecedor_pago_cartao": "Fornecedor pago com o cartão da agência",
+  "venda.fornecedor_pago": "Fornecedor pago pela venda",
   "venda.fornecedor_cartao_estornado": "Compra no cartão da agência estornada",
   "venda.fornecedor_cartao_pendente": "Compra no cartão não lançada (fatura já paga)",
   "viagem.venda_vinculada": "Vinculada a uma viagem",
@@ -92,7 +95,9 @@ function supplierPaymentText(i: {
 export default async function SalePage({ params }: { params: Params }) {
   const ctx = await requirePageContext();
   const { id } = await params;
-  const [s, history, suppliers] = await orNotFound(Promise.all([getSale(ctx, id), getSaleAudit(ctx, id), can(ctx, "finance.manage") ? supplierOptions(ctx) : Promise.resolve([])]));
+  const [s, history, suppliers, accounts] = await orNotFound(
+    Promise.all([getSale(ctx, id), getSaleAudit(ctx, id), can(ctx, "finance.manage") ? supplierOptions(ctx) : Promise.resolve([]), can(ctx, "finance.manage") ? listAccounts(ctx) : Promise.resolve([])]),
+  );
   const flights = await listSaleFlights(ctx, id);
   const t = today(ctx);
   // contrato que vale para a venda: o próprio ou o contrato da viagem
@@ -104,6 +109,21 @@ export default async function SalePage({ params }: { params: Params }) {
   const tripCompanions = tripContract ? otherTripSales.filter((x) => x.contracts.every((c) => c.id === contract!.id)).map((x) => x.code) : [];
   const salesRec = s.receivables.filter((r) => r.origin === "VENDA");
   const otherRec = s.receivables.filter((r) => r.origin !== "VENDA");
+  // contas a pagar do fornecedor em aberto (não canceladas, fora de fatura) para o botão "Pagar fornecedor"
+  const supplierPayables = (s.payables ?? [])
+    .filter((p) => p.origin === "CUSTO_VENDA" && p.status !== "CANCELADO" && !p.invoiceId && p.amountCents - p.settledCents > 0)
+    .map((p) => {
+      const itemId = p.sourceKey?.match(/^item:(.+):custo$/)?.[1];
+      const it = s.items.find((i) => i.id === itemId);
+      return {
+        payableId: p.id,
+        product: it?.description || p.description,
+        supplierName: it?.operator?.name ?? it?.supplier?.name ?? "Fornecedor",
+        amountCents: p.amountCents,
+        settledCents: p.settledCents,
+        saldoCents: p.amountCents - p.settledCents,
+      };
+    });
   const confirmed = s.status === "CONFIRMADA" || s.status === "CONCLUIDA";
   // venda conferida: só o financeiro edita direto; os demais pedem a edição
   const editLocked = !!s.reviewedAt && !can(ctx, "finance.manage");
@@ -305,6 +325,21 @@ export default async function SalePage({ params }: { params: Params }) {
                         {i.commercialModel === "COMISSAO" ? `+${formatBRL(i.supplierCommissionCents)}` : formatBRL(i.costCents)}
                         {(i.overCents ?? 0) > 0 && <p className="text-[11px] text-success">over +{formatBRL(i.overCents)}</p>}
                         {(i.cardFeeCents ?? 0) > 0 && <p className="text-[11px] text-danger">taxa CC −{formatBRL(i.cardFeeCents)}</p>}
+                        {i.commercialModel !== "COMISSAO" &&
+                          i.supplierPaidCents != null &&
+                          (() => {
+                            const previsto = Math.max(0, (i.costCents ?? 0) - i.clientDirectCents);
+                            const paid = i.supplierPaidCents!;
+                            const bonus = paid < previsto ? previsto - paid : 0;
+                            const extra = paid > previsto ? paid - previsto : 0;
+                            return (
+                              <>
+                                <p className="text-[11px] text-muted">pago ao fornecedor {formatBRL(paid)}</p>
+                                {bonus > 0 && <p className="text-[11px] text-success">bonificação +{formatBRL(bonus)}</p>}
+                                {extra > 0 && <p className="text-[11px] text-emerald-700">a receber do fornecedor {formatBRL(extra)}</p>}
+                              </>
+                            );
+                          })()}
                       </Td>
                     )}
                     <Td>
@@ -368,7 +403,16 @@ export default async function SalePage({ params }: { params: Params }) {
 
           {s.permissions.canFinance && (s.payables.length > 0 || otherRec.length > 0) && (
             <Card>
-              <CardHeader title="Fornecedores, comissões e ajustes" icon={Building2} description="Contas a pagar e valores a receber de fornecedores gerados pela venda" />
+              <CardHeader
+                title="Fornecedores, comissões e ajustes"
+                icon={Building2}
+                description="Contas a pagar e valores a receber de fornecedores gerados pela venda"
+                action={
+                  can(ctx, "finance.manage") && supplierPayables.length > 0 ? (
+                    <PaySupplierButton saleId={s.id} today={t} accounts={accounts.map((a) => ({ id: a.id, name: a.name, type: a.type }))} items={supplierPayables} />
+                  ) : undefined
+                }
+              />
               <Table>
                 <thead>
                   <tr>

@@ -12,6 +12,7 @@
 import { prisma } from "../db";
 import type { Period } from "@/lib/dates";
 import { sum, ratioBps } from "@/lib/money";
+import { supplierBonusCents, type SaleItemInput } from "@/lib/finance";
 import { PASS_THROUGH_CATEGORIES, PAYABLE_CATEGORIES } from "@/lib/constants";
 import { categoryMap } from "./admin";
 
@@ -38,9 +39,10 @@ export async function computeDre(companyId: string, p: Period) {
   const resale = sum(by("REVENDA").map((i) => i.priceCents));
   const supplierCommission = sum(by("COMISSAO").map((i) => i.supplierCommissionCents));
   const over = sum(items.map((i) => i.overCents));
+  const supplierBonus = sum(items.map((i) => supplierBonusCents(i as unknown as SaleItemInput)));
   const ravDu = sum(items.map((i) => i.ravCents + i.duCents));
   const serviceFees = sum(sales.map((s) => s.feesCents));
-  const grossRevenue = intermediation + resale + supplierCommission + over + ravDu + serviceFees;
+  const grossRevenue = intermediation + resale + supplierCommission + over + supplierBonus + ravDu + serviceFees;
   const discounts = sum(sales.map((s) => s.discountCents));
   const cardFees = sum(items.map((i) => i.cardFeeCents));
   const netRevenue = grossRevenue - discounts - cardFees;
@@ -73,6 +75,7 @@ export async function computeDre(companyId: string, p: Period) {
     { key: "revenda", label: "Vendas de revenda e operação própria", amountCents: resale, level: 1, kind: "plus" },
     { key: "comissao_fornecedor", label: "Comissões de fornecedores", amountCents: supplierCommission, level: 1, kind: "plus" },
     { key: "over", label: "Incentivos (over)", amountCents: over, level: 1, kind: "plus" },
+    { key: "bonificacao", label: "Bonificações de fornecedores", amountCents: supplierBonus, level: 1, kind: "plus" },
     { key: "rav_du", label: "Taxas RAV e DU", amountCents: ravDu, level: 1, kind: "plus" },
     { key: "taxa_servico", label: "Taxas de serviço", amountCents: serviceFees, level: 1, kind: "plus" },
     { key: "receita_bruta", label: "Receita operacional bruta", amountCents: grossRevenue, level: 0, kind: "total" },

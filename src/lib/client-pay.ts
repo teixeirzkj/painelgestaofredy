@@ -14,6 +14,9 @@ export const CLIENT_PAY_METHODS = {
 export type ClientPayMethod = keyof typeof CLIENT_PAY_METHODS;
 export const CLIENT_PAY_METHOD_VALUES = Object.keys(CLIENT_PAY_METHODS) as [ClientPayMethod, ...ClientPayMethod[]];
 
+/** Máximo de formas com que o cliente paga o fornecedor em um produto (campo "os dois"/"cliente paga direto"). */
+export const CLIENT_PAYMENTS_MAX = 20;
+
 /** Formas que podem ser parceladas. */
 export const canSplit = (m: string) => m === "CARTAO_CREDITO" || m === "BOLETO" || m === "OUTRO";
 

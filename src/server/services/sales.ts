@@ -2,8 +2,8 @@ import { prisma, type Tx, Prisma } from "../db";
 import { assertCan, can, today, type Ctx } from "../context";
 import { AppError } from "../errors";
 import { audit } from "../audit";
-import { saleInputSchema, refundSchema, type SaleParsed } from "./schemas";
-import { agencyPayableToSupplier, calculateSale, entryStatus, settlementPrincipal, supplierDirectSurplus, supplierPayableMethod, supplierRemittance, validateSaleFinancials, type SellerCommissionRule } from "@/lib/finance";
+import { saleInputSchema, refundSchema, paySupplierSchema, type SaleParsed } from "./schemas";
+import { agencyPayableToSupplier, calculateSale, entryStatus, settlementPrincipal, supplierPayableAmount, supplierPayableMethod, supplierReceivableCents, supplierRemittance, validateSaleFinancials, type SellerCommissionRule } from "@/lib/finance";
 import { PRODUCT_TYPES, REFUND_KINDS, type CommercialModel } from "@/lib/constants";
 import { addDays, addMonths, startOfMonth } from "@/lib/dates";
 import { applyBps, sum } from "@/lib/money";
@@ -156,6 +156,8 @@ function supplierPaymentData(i: SaleParsed["items"][number]) {
     supplierCardFirstBillMonth: i.supplierCardFirstBillMonth,
     clientPaymentsJson: JSON.stringify(i.clientPayments ?? []),
     clientDirectCents: i.clientDirectCents,
+    supplierPaidCents: i.supplierPaidCents,
+    supplierRefundDueDate: i.supplierRefundDueDate,
   };
 }
 
@@ -243,7 +245,15 @@ function saleData(input: SaleParsed, totals: ReturnType<typeof calculateSale>) {
     tripId: input.tripId,
     excursionId: input.excursionId,
     intermediaryId: input.intermediaryId,
-    ...totals,
+    // supplierBonusCents/supplierReceivableCents são derivados (não ficam na Sale): DRE e tela recalculam dos itens
+    grossCents: totals.grossCents,
+    clientPayableCents: totals.clientPayableCents,
+    costCents: totals.costCents,
+    agencyRevenueCents: totals.agencyRevenueCents,
+    intermediaryCommissionCents: totals.intermediaryCommissionCents,
+    sellerCommissionCents: totals.sellerCommissionCents,
+    grossProfitCents: totals.grossProfitCents,
+    marginBps: totals.marginBps,
     paymentPlanJson: JSON.stringify(plan),
   };
 }
@@ -386,14 +396,14 @@ export async function syncConfirmedSale(tx: Tx, ctx: Ctx, saleId: string, opts?:
   // Fornecedor pago no cartão da agência: o cartão recebe só o que a agência ainda repassa (no misto, já sem o que o cliente pagou direto).
   const cardItems = new Map(
     sale.items
-      .filter((i) => i.commercialModel !== "COMISSAO" && i.supplierPayment === "CARTAO_AGENCIA" && agencyPayableToSupplier(finItem(i)) > 0 && i.supplierCardAccountId)
-      .map((i) => [i.id, { ...i, costCents: agencyPayableToSupplier(finItem(i)) }]),
+      .filter((i) => i.commercialModel !== "COMISSAO" && i.supplierPayment === "CARTAO_AGENCIA" && supplierPayableAmount(finItem(i)) > 0 && i.supplierCardAccountId)
+      .map((i) => [i.id, { ...i, costCents: supplierPayableAmount(finItem(i)) }]),
   );
   await reconcileCardPurchases(tx, ctx, sale, cardItems);
   const existingPay = await tx.payable.findMany({ where: { companyId: ctx.companyId, saleId, origin: "CUSTO_VENDA" } });
   const defaultSupplierDue = sale.tripStart && sale.tripStart > sale.saleDate ? addDays(sale.tripStart, -7) : addDays(sale.saleDate, 7);
   // No misto, a conta a pagar é só o saldo (custo − o que o cliente pagou direto ao fornecedor); se o cliente cobriu tudo, não há conta a pagar.
-  const costItems = sale.items.filter((i) => i.commercialModel !== "COMISSAO" && agencyPayableToSupplier(finItem(i)) > 0);
+  const costItems = sale.items.filter((i) => i.commercialModel !== "COMISSAO" && supplierPayableAmount(finItem(i)) > 0);
   for (const item of costItems) {
     const key = `item:${item.id}:custo`;
     const paidNow = item.supplierPayment === "CARTAO_AGENCIA" || item.supplierPayment === "A_VISTA";
@@ -409,7 +419,7 @@ export async function syncConfirmedSale(tx: Tx, ctx: Ctx, saleId: string, opts?:
       [
         {
           sourceKey: key,
-          amountCents: agencyPayableToSupplier(finItem(item)),
+          amountCents: supplierPayableAmount(finItem(item)),
           // no cartão é a data da compra e à vista a do pagamento: sem data, usa a da venda
           dueDate: item.supplierDueDate ?? (paidNow || defaultSupplierDue < sale.saleDate ? sale.saleDate : defaultSupplierDue),
           // a descrição do produto pode ser o pacote inteiro: na conta a pagar vai só o começo
@@ -459,9 +469,10 @@ export async function syncConfirmedSale(tx: Tx, ctx: Ctx, saleId: string, opts?:
       { origin: "COMISSAO_FORNECEDOR", saleId, supplierId: item.operatorId ?? item.supplierId },
     );
   }
-  // 3b) MISTO: cliente pagou ao fornecedor mais que o custo → saldo a receber do fornecedor (devolução/comissão)
+  // 3b) A receber do fornecedor: cliente pagou direto a ele mais que o custo (misto), OU a agência pagou mais
+  //     que o previsto (campo "valor pago ao fornecedor"). As duas origens são mutuamente exclusivas por produto.
   const surplus = sale.items
-    .map((item) => ({ item, amount: supplierDirectSurplus(finItem(item)), key: `item:${item.id}:saldo_fornecedor` }))
+    .map((item) => ({ item, amount: supplierReceivableCents(finItem(item)), key: `item:${item.id}:saldo_fornecedor` }))
     .filter((r) => r.amount > 0);
   for (const { item, amount, key } of surplus) {
     const who = (item.operator ?? item.supplier)?.name ?? "fornecedor";
@@ -474,8 +485,8 @@ export async function syncConfirmedSale(tx: Tx, ctx: Ctx, saleId: string, opts?:
         {
           sourceKey: key,
           amountCents: amount,
-          dueDate: item.supplierDueDate ?? addDays(sale.tripEnd ?? sale.saleDate, 30),
-          description: `${sale.code} · Saldo a receber de ${who} (cliente pagou direto ao fornecedor)`,
+          dueDate: item.supplierRefundDueDate ?? item.supplierDueDate ?? addDays(sale.tripEnd ?? sale.saleDate, 30),
+          description: `${sale.code} · Saldo a receber de ${who}`,
           category: "COMISSAO_FORNECEDOR",
         },
       ],
@@ -1154,6 +1165,101 @@ export async function listSales(ctx: Ctx, f: SaleListFilters) {
     openCents: (openRec._sum.amountCents ?? 0) - (openRec._sum.settledCents ?? 0),
   };
   return { items: mapped, total, page, pages: Math.max(1, Math.ceil(total / pageSize)), summary };
+}
+
+/**
+ * Recalcula e persiste os totais derivados da venda (receita, lucro, margem) a partir dos itens no banco.
+ * A comissão do vendedor já gravada é tratada como valor fixo — igual ao que a edição da venda faz ao recarregar
+ * ({ mode: "VALOR" }) — então a bonificação registrada depois da venda entra no lucro sem mexer na comissão.
+ */
+async function refreshSaleTotals(tx: Tx, ctx: Ctx, saleId: string) {
+  const sale = await tx.sale.findFirstOrThrow({ where: { id: saleId, companyId: ctx.companyId }, include: { items: true } });
+  const totals = calculateSale(
+    sale.items.map((i) => ({
+      commercialModel: i.commercialModel as CommercialModel,
+      priceCents: i.priceCents,
+      costCents: i.costCents,
+      supplierCommissionCents: i.supplierCommissionCents,
+      ravCents: i.ravCents,
+      duCents: i.duCents,
+      overCents: i.overCents,
+      cardFeeCents: i.cardFeeCents,
+      clientDirectCents: i.clientDirectCents,
+      supplierPaidCents: i.supplierPaidCents,
+    })),
+    sale.feesCents,
+    sale.discountCents,
+    { mode: "VALOR", amountCents: sale.sellerCommissionCents },
+    sale.intermediaryCommissionCents,
+  );
+  await tx.sale.update({
+    where: { id: saleId },
+    data: { agencyRevenueCents: totals.agencyRevenueCents, grossProfitCents: totals.grossProfitCents, marginBps: totals.marginBps },
+  });
+}
+
+/**
+ * "Pagar fornecedor" pela tela da venda (equivale ao "gerar pagamento avulso ou sinal" do Monde).
+ * Baixa uma conta a pagar do fornecedor (origem CUSTO_VENDA) de um produto e resolve a diferença:
+ * - QUITAR: paga o saldo exato.
+ * - SINAL: paga menos que o saldo; o resto fica em aberto (nada muda no produto).
+ * - FINAL: paga menos que o saldo e encerra; a diferença vira bonificação (grava "valor pago" no produto e ressincroniza).
+ * - A_MAIS: paga mais que o saldo; a diferença vira a receber do fornecedor (grava "valor pago" + vencimento e ressincroniza).
+ * O campo "valor pago ao fornecedor" do produto é a única fonte da verdade: este caminho e a edição da venda geram os mesmos lançamentos.
+ */
+export async function paySupplier(ctx: Ctx, saleId: string, raw: unknown) {
+  assertCan(ctx, "finance.manage");
+  const d = paySupplierSchema.parse(raw);
+  return prisma.$transaction(async (tx) => {
+    const sale = await tx.sale.findFirst({ where: { id: saleId, ...saleScope(ctx) }, select: { id: true, code: true, status: true } });
+    if (!sale) throw new AppError("Venda não encontrada.", "NOT_FOUND");
+    if (sale.status === "CANCELADA") throw new AppError("Venda cancelada não permite pagamento ao fornecedor.");
+    const pay = await tx.payable.findFirst({ where: { id: d.payableId, companyId: ctx.companyId, saleId, origin: "CUSTO_VENDA" } });
+    if (!pay) throw new AppError("Conta do fornecedor não encontrada nesta venda.", "NOT_FOUND");
+    if (pay.status === "CANCELADO") throw new AppError("Esta conta do fornecedor foi cancelada.");
+    if (pay.invoiceId) throw new AppError("Esta conta está consolidada em uma fatura de fornecedor. Registre o pagamento pela fatura.");
+    const itemId = pay.sourceKey?.match(/^item:(.+):custo$/)?.[1];
+    if (!itemId) throw new AppError("Conta do fornecedor inválida.");
+    const item = await tx.saleItem.findFirst({ where: { id: itemId, saleId } });
+    if (!item) throw new AppError("Produto da venda não encontrado.");
+    const previsto = agencyPayableToSupplier(finItem(item));
+    const saldo = pay.amountCents - pay.settledCents;
+    if (saldo <= 0) throw new AppError("Esta conta do fornecedor já está quitada.");
+    if (d.outcome === "QUITAR" && d.amountCents !== saldo) throw new AppError(`Para quitar, informe exatamente o saldo em aberto (${money(saldo)}).`);
+    if (d.outcome === "SINAL" && d.amountCents >= saldo) throw new AppError(`Um sinal tem de ser menor que o saldo em aberto (${money(saldo)}).`);
+    if (d.outcome === "FINAL" && d.amountCents >= saldo) throw new AppError(`Para encerrar com valor final, pague menos que o saldo (${money(saldo)}); o resto vira bonificação.`);
+    if (d.outcome === "A_MAIS" && d.amountCents <= saldo) throw new AppError(`Para pagar a mais, o valor tem de passar do saldo em aberto (${money(saldo)}).`);
+
+    let settleId = pay.id;
+    if (d.outcome === "FINAL" || d.outcome === "A_MAIS") {
+      const totalPago = pay.settledCents + d.amountCents; // "valor pago" = o que já saiu antes + o que paga agora
+      await tx.saleItem.update({ where: { id: itemId }, data: { supplierPaidCents: totalPago, supplierRefundDueDate: d.outcome === "A_MAIS" ? d.refundDueDate || null : null } });
+      await refreshSaleTotals(tx, ctx, saleId);
+      await syncConfirmedSale(tx, ctx, saleId);
+      const fresh = await tx.payable.findFirst({ where: { companyId: ctx.companyId, saleId, sourceKey: pay.sourceKey } });
+      if (!fresh) throw new AppError("Conta do fornecedor não encontrada após o ajuste.");
+      settleId = fresh.id;
+    }
+    await settleEntryTx(
+      tx,
+      ctx,
+      "payable",
+      settleId,
+      { date: d.date, amountCents: d.amountCents, interestCents: 0, discountCents: 0, accountId: d.accountId, method: d.method ?? null, cardInstallments: d.cardInstallments },
+      { viaInvoice: false },
+    );
+    await audit(tx, ctx, "venda.fornecedor_pago", "SaleItem", itemId, {
+      saleCode: sale.code,
+      payableId: pay.id,
+      previstoCents: previsto,
+      saldoAnteriorCents: saldo,
+      pagoCents: d.amountCents,
+      desfecho: d.outcome,
+      contaId: d.accountId,
+      refundDueDate: d.outcome === "A_MAIS" ? d.refundDueDate || null : null,
+    });
+    return { ok: true as const };
+  });
 }
 
 export async function getSale(ctx: Ctx, id: string) {

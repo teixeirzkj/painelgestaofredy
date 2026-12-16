@@ -16,7 +16,7 @@ import {
   SALE_ITEM_DESCRIPTION_MAX,
 } from "@/lib/constants";
 import { normalizeSupplierPayment } from "@/lib/finance";
-import { CLIENT_PAY_METHOD_VALUES } from "@/lib/client-pay";
+import { CLIENT_PAY_METHOD_VALUES, CLIENT_PAYMENTS_MAX } from "@/lib/client-pay";
 import { isIsoDate } from "@/lib/dates";
 import { isValidDocument, onlyDigits } from "@/lib/utils";
 import { normalizeDocCode, normalizeGender } from "@/lib/client-identity";
@@ -82,10 +82,13 @@ export const saleItemSchema = z.object({
         note: optText(80, "Observação da forma de pagamento ao fornecedor"),
       }),
     )
-    .max(6, "No máximo 6 formas de pagamento.")
+    .max(CLIENT_PAYMENTS_MAX, `No máximo ${CLIENT_PAYMENTS_MAX} formas de pagamento.`)
     .default([]),
   // MISTO ("os dois"): parte do valor que o cliente paga direto ao fornecedor (o resto é cobrado pela agência)
   clientDirectCents: cents.default(0),
+  // valor realmente pago ao fornecedor (null = não informado); e o vencimento do "a receber" quando a agência paga a mais
+  supplierPaidCents: cents.optional().nullable(),
+  supplierRefundDueDate: optDate,
 })
   .transform((i) => normalizeSupplierPayment(i))
   .superRefine((i, c) => {
@@ -284,6 +287,19 @@ export const settlementSchema = z.object({
   cardStartInstallment: z.number().int().min(1).max(24).default(1),
 }).refine((d) => d.cardStartInstallment <= d.cardInstallments, { message: "A parcela inicial não pode ser maior que o número de parcelas.", path: ["cardStartInstallment"] });
 export type SettlementInput = z.input<typeof settlementSchema>;
+
+/** "Pagar fornecedor" na tela da venda: baixa de uma conta a pagar do fornecedor, com o desfecho da diferença. */
+export const paySupplierSchema = z.object({
+  payableId: id,
+  date: isoDate,
+  amountCents: cents.refine((v) => v > 0, "Informe o valor pago."),
+  accountId: id,
+  method: z.enum(PAYMENT_METHODS.values).optional().nullable(),
+  cardInstallments: z.number().int().min(1).max(24).default(1),
+  outcome: z.enum(["QUITAR", "SINAL", "FINAL", "A_MAIS"]),
+  refundDueDate: optDate,
+});
+export type PaySupplierInput = z.input<typeof paySupplierSchema>;
 
 /** Alterar a data de uma baixa já registrada (paga em outro dia). */
 export const settlementDateSchema = z.object({
