@@ -74,13 +74,16 @@ export function normalizeSupplierPart(p: SupplierPart): SupplierPart {
   return { ...base, installments: Math.min(Math.max(p.installments || 1, 1), 24) };
 }
 
+/** "cartão Izabel 7918" / "Cartão Izabel final 7918" (sem repetir "cartão" quando o nome já começa assim). */
+export const cardLabel = (cardName?: string | null) => (!cardName ? "cartão da agência" : /^cart[ãa]o/i.test(cardName) ? cardName : `cartão ${cardName}`);
+
 /** "Cartão Izabel 7918 em 10x — R$ 10.000,00" / "Pix — R$ 5.983,50" / "Boleto em 2x — R$ 4.456,25". */
 export function supplierPartText(p: SupplierPart, cardName?: string | null) {
   const amount = formatBRL(p.amountCents);
   if (p.method === "CARTAO_AGENCIA") {
     const n = p.cardInstallments ?? 1;
     const from = (p.cardStartInstallment ?? 1) > 1 ? ` (a partir da ${p.cardStartInstallment}ª)` : "";
-    return `cartão ${cardName ?? "da agência"}${n > 1 ? ` em ${n}x${from}` : " à vista"} — ${amount}`;
+    return `${cardLabel(cardName)}${n > 1 ? ` em ${n}x${from}` : " à vista"} — ${amount}`;
   }
   if (p.method === "A_VISTA") return `${PAYMENT_METHODS.label(p.payMethod ?? "PIX")} à vista${p.date ? ` em ${formatDate(p.date)}` : ""} — ${amount}`;
   const n = p.installments ?? 1;

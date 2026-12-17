@@ -386,6 +386,8 @@ export async function reverseAdjustment(ctx: Ctx, id: string, raw: unknown) {
     const a = await tx.accountAdjustment.findFirst({ where: { id, companyId: ctx.companyId } });
     if (!a) throw new AppError("Ajuste não encontrado.", "NOT_FOUND");
     if (a.reversedAt) throw new AppError("Este ajuste já foi desfeito.");
+    if (a.kind === "COMPRA_EDITADA" || a.kind === "COMPRA_EXCLUIDA")
+      throw new AppError("Edição e exclusão de compra ficam só no histórico. Para voltar atrás, edite a compra de novo ou lance-a outra vez.");
     await undoBillAdjustmentTx(tx, ctx, a, reason);
   });
 }
@@ -435,6 +437,20 @@ export async function editCardPurchase(ctx: Ctx, settlementId: string, raw: unkn
       },
       { viaInvoice: false },
     );
+    // só registro no histórico (a compra já foi refeita): desfazer = editar de novo
+    await tx.accountAdjustment.create({
+      data: {
+        companyId: ctx.companyId,
+        accountId: s.accountId,
+        kind: "COMPRA_EDITADA",
+        date: today(ctx),
+        amountCents: d.amountCents - s.amountCents,
+        label: `${s.payable.description.slice(0, 60)}${d.description !== s.payable.description ? ` → ${d.description.slice(0, 60)}` : ""} · ${formatBRL(s.amountCents)} → ${formatBRL(d.amountCents)}`,
+        settlementId: r.settlementId,
+        reason: d.reason,
+        createdById: ctx.userId,
+      },
+    });
     await audit(tx, ctx, "cartao.compra_editada", "Payable", s.payable.id, {
       antes: { description: s.payable.description, amountCents: s.amountCents },
       depois: { description: d.description, amountCents: d.amountCents },
@@ -453,6 +469,19 @@ export async function deleteCardPurchase(ctx: Ctx, settlementId: string, raw: un
     const s = await manualPurchase(tx, ctx, settlementId);
     await reverseSettlementTx(tx, ctx, s, `Compra excluída: ${reason}`);
     await tx.payable.update({ where: { id: s.payable.id }, data: { status: "CANCELADO", cancelledAt: new Date() } });
+    await tx.accountAdjustment.create({
+      data: {
+        companyId: ctx.companyId,
+        accountId: s.accountId,
+        kind: "COMPRA_EXCLUIDA",
+        date: today(ctx),
+        amountCents: -s.amountCents,
+        label: s.payable.description.slice(0, 120),
+        settlementId: s.id,
+        reason,
+        createdById: ctx.userId,
+      },
+    });
     await audit(tx, ctx, "cartao.compra_excluida", "Payable", s.payable.id, { amountCents: s.amountCents, description: s.payable.description, motivo: reason });
   });
 }

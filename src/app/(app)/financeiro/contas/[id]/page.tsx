@@ -17,7 +17,7 @@ import { AdjustBalanceButton, BillAdjustButton, EditPurchaseButtons, NewCardEntr
 export const metadata = { title: "Conta" };
 
 const BILL_STATUS = { ABERTA: { label: "Aberta", tone: "blue" }, FECHADA: { label: "Fechada", tone: "amber" }, PAGA: { label: "Paga", tone: "green" } } as const;
-const KIND_LABEL: Record<string, string> = { SALDO: "Saldo", FATURA: "Fatura", PARCELA: "Parcela" };
+const KIND_LABEL: Record<string, string> = { SALDO: "Saldo", FATURA: "Fatura", PARCELA: "Parcela", COMPRA_EDITADA: "Compra editada", COMPRA_EXCLUIDA: "Compra excluída" };
 const isDate = (v?: string) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined);
 const signed = (c: number) => `${c > 0 ? "+" : c < 0 ? "−" : ""} ${formatBRL(Math.abs(c))}`;
 
@@ -75,8 +75,8 @@ export default async function AccountPage({ params, searchParams }: { params: Pa
         <Card className="p-5">
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             <Stat label="Saldo atual" value={formatBRL(d.balanceCents)} tone={d.balanceCents < 0 ? "danger" : undefined} />
-            <Stat label={`Saldo em ${formatDate(d.from)}`} value={formatBRL(d.openingCents)} hint="antes do 1º dia do período" />
-            <Stat label={`Saldo em ${formatDate(d.to)}`} value={formatBRL(d.closingCents)} />
+            <Stat label={`Saldo antes de ${formatDate(d.from)}`} value={formatBRL(d.openingCents)} hint="início do período do extrato" />
+            <Stat label={`Saldo no fim de ${formatDate(d.to)}`} value={formatBRL(d.closingCents)} />
             <Stat label="Saldo inicial da conta" value={formatBRL(a.initialBalanceCents)} />
           </div>
         </Card>

@@ -90,6 +90,11 @@ describe("cartão: faturas, lançamentos e limite", () => {
     d = await cardDetail(own, c);
     expect(d.debtCents).toBe(0);
     expect((await prisma.payable.findUniqueOrThrow({ where: { id: p.payableId } })).status).toBe("CANCELADO");
+    expect(d.history.map((h) => [h.kind, h.amountCents, h.reason])).toEqual([
+      ["COMPRA_EXCLUIDA", -120000, "compra cancelada no hotel"],
+      ["COMPRA_EDITADA", 20000, "valor errado na nota"],
+    ]);
+    await expect(reverseAdjustment(own.fin, d.history[0].id, { reason: "teste" })).rejects.toThrow(/só no histórico/);
     const log = await prisma.auditLog.findFirst({ where: { companyId: own.company.id, action: "cartao.compra_excluida" } });
     expect(JSON.parse(log!.dataJson!).motivo).toBe("compra cancelada no hotel");
   });

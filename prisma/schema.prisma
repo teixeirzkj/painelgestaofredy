@@ -521,6 +521,7 @@ model FinancialAccount {
  *            targetBalanceCents = saldo do banco informado (quando o ajuste foi pelo saldo).
  * - FATURA:  cartão — soma (ou tira) amountCents da fatura billPayableId (ex.: IOF, anuidade, estorno da operadora).
  * - PARCELA: cartão — muda o valor de uma parcela (settlementId) na fatura billPayableId; amountCents = diferença.
+ * - COMPRA_EDITADA / COMPRA_EXCLUIDA: cartão — só registro no histórico da edição/exclusão de compra lançada à mão.
  */
 model AccountAdjustment {
   id                 String           @id @default(cuid())
@@ -528,7 +529,7 @@ model AccountAdjustment {
   company            Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
   accountId          String
   account            FinancialAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
-  kind               String // SALDO | FATURA | PARCELA
+  kind               String // SALDO | FATURA | PARCELA | COMPRA_EDITADA | COMPRA_EXCLUIDA
   date               String
   amountCents        Int
   targetBalanceCents Int?

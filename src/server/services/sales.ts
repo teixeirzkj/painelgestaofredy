@@ -15,7 +15,7 @@ import { textContains, entryDelegate } from "./query";
 import { clientScope } from "./registry";
 import { settleEntryTx, reverseSettlementTx } from "./finance";
 import { findPaidCardBill, getCardBillsFor, paidBillBlockingReversal, planCardCharge } from "./cards";
-import { parseSupplierParts, supplierPartPayables, supplierPartText, type SupplierPart } from "@/lib/supplier-parts";
+import { parseSupplierParts, supplierPartPayables, supplierPartText, type SupplierPart, cardLabel } from "@/lib/supplier-parts";
 
 export type PlanItem = { key: string; dueDate: string; amountCents: number; method: string; description: string | null; payerClientId?: string | null };
 
@@ -418,7 +418,7 @@ export async function syncConfirmedSale(tx: Tx, ctx: Ctx, saleId: string, opts?:
   );
   const partShort = (p: SupplierPart, n: number | null, of: number | null) =>
     p.method === "CARTAO_AGENCIA"
-      ? `cartão ${partCards.get(p.cardAccountId ?? "") ?? "da agência"}`
+      ? cardLabel(partCards.get(p.cardAccountId ?? ""))
       : p.method === "A_VISTA"
         ? `${PAYMENT_METHODS.label(p.payMethod ?? "PIX")} à vista`
         : `boleto${n && of ? ` ${n}/${of}` : ""}`;
