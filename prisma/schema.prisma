@@ -45,6 +45,7 @@ model Company {
   contactEmail        String?
   contactPhone        String?
   address             String?
+  website             String? // site da agência (cabeçalho do recibo/contrato)
   responsibleName     String? // responsável legal (contratos)
   responsibleDocument String?
   responsibleRole     String?
@@ -553,6 +554,10 @@ model ContractTemplate {
   productType String // tipo de produto principal atendido
   body        String // texto com variáveis {{cliente.nome}} etc.
   clauses     String   @default("") // cláusulas específicas (cancelamento, alteração)
+  /// TEXTO = modelo antigo (texto livre com {{variáveis}}); RECIBO_CONTRATO = recibo + contrato em cláusulas editáveis
+  format       String  @default("TEXTO")
+  clausesJson  String  @default("[]") // RECIBO_CONTRATO: cláusulas [{title, text}] na ordem do contrato
+  settingsJson String  @default("{}") // RECIBO_CONTRATO: {multaPercent, foroCidade, declaracao, observacoes}
   active      Boolean  @default(true)
   version     Int      @default(1)
   createdAt   DateTime @default(now())
@@ -577,6 +582,8 @@ model Contract {
   status            String // NAO_GERADO | EM_PREPARACAO | AGUARDANDO_ENVIO | ENVIADO | ASSINADO | CANCELADO
   version           Int               @default(0) // versão emitida
   content           String? // conteúdo renderizado da última emissão/prévia
+  documentJson      String? // RECIBO_CONTRATO: documento estruturado (recibo + cláusulas) da última prévia/emissão; null = contrato em texto
+  overridesJson     String? // ajuste só desta venda: {clauses?: [{title, text}], observacoes?: string}; null = segue o modelo da agência
   missingFieldsJson String            @default("[]")
   outdated          Boolean           @default(false) // venda alterada após emissão
   issuedAt          DateTime?

@@ -1,44 +1,24 @@
 import { z } from "zod";
 import { prisma, Prisma, type Tx } from "../db";
-import { assertCan, can, type Ctx } from "../context";
+import { assertCan, can, today, type Ctx } from "../context";
 import { AppError } from "../errors";
 import { audit } from "../audit";
 import { emitEvent, isAutomationEnabled } from "./automations";
 import { formatBRL } from "@/lib/money";
-import { formatDate } from "@/lib/dates";
+import { formatDate, todayIn } from "@/lib/dates";
 import { PAYMENT_METHODS, PRODUCT_TYPES } from "@/lib/constants";
 import { formatDocument } from "@/lib/utils";
 import { clientIdentity } from "@/lib/client-identity";
 import { clientPayText, parseClientPays } from "@/lib/client-pay";
 import { PRODUCT_TYPES as PT } from "@/lib/constants";
-import { SUGGESTED_TEMPLATES, SUGGESTED_TEMPLATE_BODY } from "./contract-defaults";
+import { valorPorExtenso } from "@/lib/extenso";
+import { RECIBO_CONTRATO } from "@/lib/contract-doc";
+import { DEFAULT_CLAUSES, DEFAULT_SETTINGS, RECIBO_CONTRATO_TEMPLATE_NAME } from "@/lib/contract-defaults";
+import { CONTRACT_VARIABLES, fillVariables } from "./contract-vars";
+import { buildContractDoc, clauseListSchema, overridesSchema, parseOverrides, stampIssueDate } from "./contract-document";
 
-/** Variáveis disponíveis nos modelos de contrato. */
-export const CONTRACT_VARIABLES: { key: string; label: string; required?: boolean }[] = [
-  { key: "agencia.nome", label: "Nome da agência", required: true },
-  { key: "agencia.documento", label: "CNPJ da agência" },
-  { key: "cliente.nome", label: "Nome do cliente", required: true },
-  { key: "cliente.identificacao", label: "Documento do cliente (CPF, CNPJ, passaporte ou RNE)", required: true },
-  { key: "cliente.documento", label: "CPF/CNPJ do cliente (ou passaporte/RNE do estrangeiro)", required: true },
-  { key: "cliente.nascimento", label: "Data de nascimento do cliente" },
-  { key: "cliente.nacionalidade", label: "Nacionalidade do cliente" },
-  { key: "cliente.endereco", label: "Endereço do cliente", required: true },
-  { key: "cliente.email", label: "E-mail do cliente" },
-  { key: "cliente.telefone", label: "Telefone do cliente" },
-  { key: "venda.codigo", label: "Código da venda", required: true },
-  { key: "venda.data", label: "Data da venda", required: true },
-  { key: "venda.destino", label: "Destino", required: true },
-  { key: "venda.inicio", label: "Data de início da viagem", required: true },
-  { key: "venda.retorno", label: "Data de retorno" },
-  { key: "venda.passageiros", label: "Quantidade de passageiros" },
-  { key: "venda.localizador", label: "Localizador" },
-  { key: "venda.valor_total", label: "Valor total", required: true },
-  { key: "venda.produtos", label: "Lista de produtos", required: true },
-  { key: "venda.pagamento", label: "Condições de pagamento", required: true },
-  { key: "venda.lista_passageiros", label: "Lista de passageiros" },
-  { key: "vendedor.nome", label: "Vendedor" },
-  { key: "clausulas", label: "Cláusulas específicas do produto" },
-];
+export { CONTRACT_VARIABLES };
+
 
 type SaleForContract = NonNullable<Awaited<ReturnType<typeof loadSaleForContract>>>;
 
@@ -48,6 +28,7 @@ const SALE_FOR_CONTRACT = {
   seller: { select: { name: true } },
   items: { include: { supplier: { select: { name: true } } }, orderBy: { sortOrder: "asc" } },
   passengers: true,
+  flights: { orderBy: { departureAt: "asc" } },
 } satisfies Prisma.SaleInclude;
 
 async function loadSaleForContract(tx: Tx, companyId: string, saleId: string) {
@@ -86,7 +67,13 @@ export function clientVars(c: ClientForContract): Record<string, string> {
 function agencyVars(company: SaleForContract["company"]): Record<string, string> {
   return {
     "agencia.nome": company.name,
+    "agencia.razao_social": company.name,
+    "agencia.nome_fantasia": company.tradeName || company.name,
     "agencia.documento": company.document ? formatDocument(company.document) : "",
+    "agencia.endereco": company.address ?? "",
+    "agencia.telefone": company.contactPhone ?? "",
+    "agencia.email": company.contactEmail ?? "",
+    "agencia.site": company.website ?? "",
   };
 }
 
@@ -157,6 +144,7 @@ export function buildVariables(sale: SaleForContract): Record<string, string> {
     "venda.passageiros": String(sale.passengerCount),
     "venda.localizador": sale.locator ?? "",
     "venda.valor_total": formatBRL(sale.grossCents),
+    "venda.valor_extenso": valorPorExtenso(sale.grossCents).toUpperCase(),
     "venda.produtos": sale.items.map(itemLine).join("\n"),
     "venda.pagamento": paymentText(sale.paymentPlanJson, sale.items),
     "venda.lista_passageiros": sale.passengers.map((p) => `- ${p.name}`).join("\n"),
@@ -199,6 +187,7 @@ export function buildTripVariables(trip: { code: string; destination: string | n
     "venda.passageiros": String(pax.size || Math.max(0, ...sales.map((s) => s.passengerCount))),
     "venda.localizador": locators.join(", "),
     "venda.valor_total": formatBRL(sales.reduce((a, s) => a + s.grossCents, 0)),
+    "venda.valor_extenso": valorPorExtenso(sales.reduce((a, s) => a + s.grossCents, 0)).toUpperCase(),
     "venda.produtos": sales.flatMap((s) => s.items.map((i) => (multi ? `${itemLine(i)} · venda ${s.code}` : itemLine(i)))).join("\n"),
     "venda.pagamento": payments.join("\n\n"),
     "venda.lista_passageiros": [...pax.values()].map((n) => `- ${n}`).join("\n"),
@@ -217,28 +206,53 @@ export function renderTemplate(body: string, clauses: string, vars: Record<strin
   body = body.replace(MODEL_NOTICE_RE, "");
   clauses = clauses.replace(MODEL_NOTICE_RE, "");
   const missing = new Set<string>();
-  const used = new Set<string>();
-  const fill = (text: string) =>
-    text.replace(/\{\{\s*([a-z_.]+)\s*\}\}/g, (_, key: string) => {
-      used.add(key);
-      const v = vars[key];
-      if (!v) {
-        const def = CONTRACT_VARIABLES.find((d) => d.key === key);
-        if (def?.required) missing.add(def.label);
-        return `[${def?.label ?? key} não informado]`;
-      }
-      return v;
-    });
+  const fill = (text: string) => fillVariables(text, vars, missing);
   const renderedClauses = fill(clauses);
   const content = fill(body.replace(/\{\{\s*clausulas\s*\}\}/g, renderedClauses));
   return { content, missing: [...missing] };
 }
 
+/**
+ * Modelo "Recibo + Contrato" ativo da agência. Vale para todos os produtos (prefere o do tipo do produto,
+ * depois o de "Outros serviços", depois qualquer um) e, quando existe, tem prioridade sobre os modelos em texto.
+ */
+async function pickReciboTemplate(tx: Tx, companyId: string, productType: string) {
+  const where = { companyId, format: RECIBO_CONTRATO, active: true };
+  return (
+    (await tx.contractTemplate.findFirst({ where: { ...where, productType }, orderBy: { updatedAt: "desc" } })) ??
+    (await tx.contractTemplate.findFirst({ where: { ...where, productType: "OUTROS" }, orderBy: { updatedAt: "desc" } })) ??
+    (await tx.contractTemplate.findFirst({ where, orderBy: { updatedAt: "desc" } }))
+  );
+}
+
 async function pickTemplate(tx: Tx, companyId: string, productType: string) {
   return (
+    (await pickReciboTemplate(tx, companyId, productType)) ??
     (await tx.contractTemplate.findFirst({ where: { companyId, productType, active: true }, orderBy: { updatedAt: "desc" } })) ??
     (await tx.contractTemplate.findFirst({ where: { companyId, productType: "OUTROS", active: true }, orderBy: { updatedAt: "desc" } }))
   );
+}
+
+type TemplateRow = NonNullable<Awaited<ReturnType<typeof pickTemplate>>>;
+type Rendered = { content: string; missing: string[]; documentJson: string | null };
+
+/** Renderiza o contrato com o modelo: Recibo + Contrato (documento estruturado) ou texto (modelo antigo). */
+function renderWith(template: TemplateRow, sales: SaleForContract[], vars: Record<string, string>, overridesJson: string | null, legacyClauses?: string): Rendered {
+  if (template.format === RECIBO_CONTRATO) {
+    const first = sales[0];
+    const r = buildContractDoc({
+      sales,
+      company: first.company,
+      client: first.client,
+      vars,
+      template,
+      overrides: parseOverrides(overridesJson),
+      today: todayIn(first.company.timezone),
+    });
+    return { content: r.content, missing: r.missing, documentJson: JSON.stringify(r.doc) };
+  }
+  const r = renderTemplate(template.body, legacyClauses ?? template.clauses, vars);
+  return { ...r, documentJson: null };
 }
 
 // --------------------------- Contrato da viagem ---------------------------
@@ -338,6 +352,28 @@ async function renderTripContract(tx: Tx, companyId: string, contractId: string)
   if (!sales.length || !c.trip) return { ok: false as const, empty: true };
   const ids = sales.map((s) => s.id);
   const base = ids.includes(c.saleId) ? {} : { saleId: ids[0] };
+  // Recibo + Contrato: um documento só com os produtos e pagamentos de todas as vendas
+  const items = sales.flatMap((s) => s.items);
+  const top = items.reduce<SaleForContract["items"][number] | null>((a, i) => (!a || i.priceCents > a.priceCents ? i : a), null);
+  const recibo = await pickReciboTemplate(tx, companyId, top?.productType ?? sales[0].mainProductType);
+  if (recibo) {
+    const r = renderWith(recibo, sales, buildTripVariables(c.trip, sales), c.overridesJson);
+    await tx.contract.update({
+      where: { id: c.id },
+      data: {
+        ...base,
+        templateId: recibo.id,
+        templateVersion: recibo.version,
+        status: "EM_PREPARACAO",
+        content: r.content,
+        documentJson: r.documentJson,
+        missingFieldsJson: JSON.stringify(r.missing),
+        saleIdsJson: JSON.stringify(ids),
+        outdated: false,
+      },
+    });
+    return { ok: true as const, empty: false };
+  }
   const t = await pickTripTemplates(tx, companyId, sales);
   if (!t) {
     await tx.contract.update({
@@ -355,6 +391,7 @@ async function renderTripContract(tx: Tx, companyId: string, contractId: string)
       templateVersion: t.body.version,
       status: "EM_PREPARACAO",
       content,
+      documentJson: null,
       missingFieldsJson: JSON.stringify(missing),
       saleIdsJson: JSON.stringify(ids),
       outdated: false,
@@ -489,25 +526,19 @@ async function prepareSaleContractNow(tx: Tx, companyId: string, sale: SaleForCo
     });
     return;
   }
-  const { content, missing } = renderTemplate(template.body, template.clauses, buildVariables(sale));
+  const r = renderWith(template, [sale], buildVariables(sale), existing?.overridesJson ?? null);
+  const data = {
+    templateId: template.id,
+    templateVersion: template.version,
+    status: "EM_PREPARACAO",
+    content: r.content,
+    documentJson: r.documentJson,
+    missingFieldsJson: JSON.stringify(r.missing),
+  };
   await tx.contract.upsert({
     where: { companyId_saleId: { companyId, saleId } },
-    create: {
-      companyId,
-      saleId,
-      templateId: template.id,
-      templateVersion: template.version,
-      status: "EM_PREPARACAO",
-      content,
-      missingFieldsJson: JSON.stringify(missing),
-    },
-    update: {
-      templateId: template.id,
-      templateVersion: template.version,
-      status: "EM_PREPARACAO",
-      content,
-      missingFieldsJson: JSON.stringify(missing),
-    },
+    create: { companyId, saleId, ...data },
+    update: data,
   });
 }
 
@@ -649,20 +680,74 @@ export async function refreshContract(ctx: Ctx, id: string) {
     throw new AppError("Contrato já enviado: não é possível regenerar. Cancele e gere uma nova versão.");
   await assertTripHasSales(c);
   await prisma.$transaction(async (tx) => {
-    if (c.tripId) {
-      const r = await renderTripContract(tx, ctx.companyId, id);
-      if (!r.ok) throw new AppError(r.empty ? "Nenhuma venda confirmada nesta viagem." : "Cadastre um modelo de contrato para este tipo de produto.");
-    } else {
-      const sale = (await loadSaleForContract(tx, ctx.companyId, c.saleId))!;
-      const template = (c.templateId && (await tx.contractTemplate.findFirst({ where: { id: c.templateId, companyId: ctx.companyId, active: true } }))) || (await pickTemplate(tx, ctx.companyId, sale.mainProductType));
-      if (!template) throw new AppError("Cadastre um modelo de contrato para este tipo de produto.");
-      const { content, missing } = renderTemplate(template.body, template.clauses, buildVariables(sale));
-      await tx.contract.update({
-        where: { id },
-        data: { templateId: template.id, templateVersion: template.version, content, missingFieldsJson: JSON.stringify(missing), status: "EM_PREPARACAO", outdated: false },
-      });
-    }
+    await rerenderContract(tx, ctx, c);
     await audit(tx, ctx, "contrato.previa_atualizada", "Contract", id);
+  });
+}
+
+/** Refaz a prévia (contrato da venda ou da viagem) com os dados atuais; volta para "em preparação". */
+async function rerenderContract(tx: Tx, ctx: Ctx, c: { id: string; tripId: string | null; saleId: string; templateId: string | null }) {
+  if (c.tripId) {
+    const r = await renderTripContract(tx, ctx.companyId, c.id);
+    if (!r.ok) throw new AppError(r.empty ? "Nenhuma venda confirmada nesta viagem." : "Cadastre um modelo de contrato para este tipo de produto.");
+    return;
+  }
+  const sale = (await loadSaleForContract(tx, ctx.companyId, c.saleId))!;
+  // continua no modelo usado até aqui, a não ser que a agência tenha passado a usar o Recibo + Contrato
+  const stored = c.templateId ? await tx.contractTemplate.findFirst({ where: { id: c.templateId, companyId: ctx.companyId, active: true } }) : null;
+  const preferred = await pickTemplate(tx, ctx.companyId, sale.mainProductType);
+  const template = stored && (!preferred || preferred.format === stored.format) ? stored : preferred;
+  if (!template) throw new AppError("Cadastre um modelo de contrato para este tipo de produto.");
+  const current = await tx.contract.findUniqueOrThrow({ where: { id: c.id }, select: { overridesJson: true } });
+  const r = renderWith(template, [sale], buildVariables(sale), current.overridesJson);
+  await tx.contract.update({
+    where: { id: c.id },
+    data: {
+      templateId: template.id,
+      templateVersion: template.version,
+      content: r.content,
+      documentJson: r.documentJson,
+      missingFieldsJson: JSON.stringify(r.missing),
+      status: "EM_PREPARACAO",
+      outdated: false,
+    },
+  });
+}
+
+/** Status em que o texto do contrato ainda pode ser ajustado (antes de ir para o cliente). */
+const EDITABLE = ["EM_PREPARACAO", "AGUARDANDO_ENVIO"];
+
+/**
+ * Ajuste do texto só desta venda (cláusulas e/ou observações), sem mexer no modelo da agência.
+ * Fica guardado no contrato e vale nas próximas prévias; emitido de novo depois do ajuste.
+ */
+export async function saveContractOverrides(ctx: Ctx, id: string, raw: unknown) {
+  assertCan(ctx, "contracts.manage");
+  const c = await getContract(ctx, id);
+  assertCanChangeTripContract(ctx, c);
+  if (!EDITABLE.includes(c.status)) throw new AppError("O texto só pode ser ajustado antes do envio ao cliente. Cancele e reabra o contrato para uma nova versão.");
+  if (!c.documentJson) throw new AppError("Este contrato usa o modelo antigo em texto. Ative o modelo Recibo + Contrato em Contratos → Modelos.");
+  const d = overridesSchema.parse(raw ?? {});
+  const value = { clauses: d.clauses ?? null, observacoes: d.observacoes ?? null };
+  await assertTripHasSales(c);
+  await prisma.$transaction(async (tx) => {
+    await tx.contract.update({ where: { id }, data: { overridesJson: JSON.stringify(value) } });
+    await rerenderContract(tx, ctx, c);
+    await audit(tx, ctx, "contrato.texto_ajustado", "Contract", id, { clausulas: value.clauses?.length ?? null, observacoes: value.observacoes != null });
+  });
+}
+
+/** "Voltar ao modelo": descarta o ajuste desta venda e refaz a prévia com o modelo da agência. */
+export async function resetContractOverrides(ctx: Ctx, id: string) {
+  assertCan(ctx, "contracts.manage");
+  const c = await getContract(ctx, id);
+  assertCanChangeTripContract(ctx, c);
+  if (!EDITABLE.includes(c.status)) throw new AppError("O texto só pode ser ajustado antes do envio ao cliente.");
+  await assertTripHasSales(c);
+  await prisma.$transaction(async (tx) => {
+    await tx.contract.update({ where: { id }, data: { overridesJson: null } });
+    await rerenderContract(tx, ctx, c);
+    await audit(tx, ctx, "contrato.texto_volta_ao_modelo", "Contract", id);
   });
 }
 
@@ -676,8 +761,10 @@ export async function issueContract(ctx: Ctx, id: string) {
   else if (c.sale.status === "CANCELADA") throw new AppError("A venda está cancelada.");
   const missing = JSON.parse(c.missingFieldsJson) as string[];
   if (missing.length) throw new AppError(`Complete os dados obrigatórios antes de emitir: ${missing.join(", ")}.`);
+  // Recibo + Contrato: o local e data passam a ser o dia da emissão
+  const stamped = c.documentJson ? stampIssueDate(c.documentJson, today(ctx)) : null;
   await prisma.$transaction(async (tx) => {
-    await tx.contract.update({ where: { id }, data: { status: "AGUARDANDO_ENVIO", version: { increment: 1 }, issuedAt: new Date(), outdated: false } });
+    await tx.contract.update({ where: { id }, data: { status: "AGUARDANDO_ENVIO", version: { increment: 1 }, issuedAt: new Date(), outdated: false, ...(stamped ?? {}) } });
     await audit(tx, ctx, "contrato.emitido", "Contract", id, { version: c.version + 1, ...(c.tripId ? { vendas: c.tripSales.included.map((s) => s.code) } : {}) });
   });
 }
@@ -751,13 +838,45 @@ export async function applySignatureCallback(input: { companyId: string; contrac
 
 // --------------------------- Modelos ---------------------------
 
-export const templateSchema = z.object({
-  name: z.string().trim().min(3).max(120),
-  productType: z.enum(PT.values),
-  body: z.string().min(20, "O modelo está muito curto.").max(50000),
-  clauses: z.string().max(20000).default(""),
-  active: z.boolean().default(true),
+const TEMPLATE_FORMATS = ["TEXTO", RECIBO_CONTRATO] as const;
+
+export const templateSettingsSchema = z.object({
+  multaPercent: z.number().min(0, "Multa inválida.").max(100, "Multa inválida."),
+  foroCidade: z.string().trim().max(120, "Cidade do foro muito longa."),
+  declaracao: z.string().trim().min(20, "A declaração do recibo está muito curta.").max(5000),
+  observacoes: z.string().trim().max(5000).default(""),
 });
+
+export const templateSchema = z
+  .object({
+    name: z.string().trim().min(3).max(120),
+    productType: z.enum(PT.values),
+    format: z.enum(TEMPLATE_FORMATS).default("TEXTO"),
+    body: z.string().max(50000).default(""),
+    clauses: z.string().max(20000).default(""),
+    clauseList: clauseListSchema.optional(),
+    settings: templateSettingsSchema.optional(),
+    active: z.boolean().default(true),
+  })
+  .superRefine((t, c) => {
+    if (t.format === "TEXTO" && t.body.length < 20) c.addIssue({ code: "custom", path: ["body"], message: "O modelo está muito curto." });
+    if (t.format === RECIBO_CONTRATO && !t.clauseList?.length) c.addIssue({ code: "custom", path: ["clauseList"], message: "Inclua ao menos uma cláusula." });
+  });
+
+/** Campos gravados do modelo (o Recibo + Contrato guarda cláusulas e configurações em JSON). */
+function templateData(d: z.output<typeof templateSchema>) {
+  const recibo = d.format === RECIBO_CONTRATO;
+  return {
+    name: d.name,
+    productType: d.productType,
+    format: d.format,
+    body: recibo ? "" : d.body,
+    clauses: recibo ? "" : d.clauses,
+    clausesJson: recibo ? JSON.stringify(d.clauseList ?? []) : "[]",
+    settingsJson: recibo ? JSON.stringify({ ...DEFAULT_SETTINGS, ...(d.settings ?? {}) }) : "{}",
+    active: d.active,
+  };
+}
 
 export async function listTemplates(ctx: Ctx) {
   return prisma.contractTemplate.findMany({ where: { companyId: ctx.companyId }, orderBy: [{ productType: "asc" }, { name: "asc" }] });
@@ -765,7 +884,7 @@ export async function listTemplates(ctx: Ctx) {
 
 export async function saveTemplate(ctx: Ctx, id: string | null, raw: unknown) {
   assertCan(ctx, "settings.manage");
-  const data = templateSchema.parse(raw);
+  const data = templateData(templateSchema.parse(raw));
   return prisma.$transaction(async (tx) => {
     if (id) {
       const t = await tx.contractTemplate.findFirst({ where: { id, companyId: ctx.companyId } });
@@ -780,8 +899,40 @@ export async function saveTemplate(ctx: Ctx, id: string | null, raw: unknown) {
   });
 }
 
+/** Cria o modelo "Recibo + Contrato" com as cláusulas e configurações padrão. */
+async function createReciboTemplate(tx: Tx, companyId: string, foroCidade = "") {
+  return tx.contractTemplate.create({
+    data: {
+      companyId,
+      name: RECIBO_CONTRATO_TEMPLATE_NAME,
+      productType: "OUTROS",
+      format: RECIBO_CONTRATO,
+      body: "",
+      clauses: "",
+      clausesJson: JSON.stringify(DEFAULT_CLAUSES),
+      settingsJson: JSON.stringify({ ...DEFAULT_SETTINGS, foroCidade: foroCidade.trim() }),
+    },
+  });
+}
+
 /**
- * Agência nova sem modelos: cria os modelos sugeridos (rascunhos para revisão jurídica)
+ * Refaz as prévias que ainda não foram emitidas (não geradas ou em preparação) com o modelo atual.
+ * Contratos emitidos, enviados ou assinados não mudam.
+ */
+async function refreshPreviews(tx: Tx, companyId: string) {
+  const open = await tx.contract.findMany({ where: { companyId, status: { in: ["NAO_GERADO", "EM_PREPARACAO"] } }, select: { id: true, saleId: true, tripId: true } });
+  for (const c of open) {
+    if (c.tripId) await renderTripContract(tx, companyId, c.id);
+    else {
+      const sale = await loadSaleForContract(tx, companyId, c.saleId);
+      if (sale && sale.status !== "CANCELADA") await prepareSaleContractNow(tx, companyId, sale);
+    }
+  }
+  return open.length;
+}
+
+/**
+ * Agência nova sem modelos: cria o modelo padrão (Recibo + Contrato, rascunho para revisão jurídica)
  * e atualiza os contratos que estavam parados por falta de modelo.
  */
 export async function createSuggestedTemplates(ctx: Ctx) {
@@ -789,10 +940,26 @@ export async function createSuggestedTemplates(ctx: Ctx) {
   return prisma.$transaction(async (tx) => {
     if (await tx.contractTemplate.count({ where: { companyId: ctx.companyId } }))
       throw new AppError("A agência já tem modelos de contrato. Edite os existentes ou crie um novo.", "CONFLICT");
-    for (const t of SUGGESTED_TEMPLATES) await tx.contractTemplate.create({ data: { companyId: ctx.companyId, name: t.name, productType: t.productType, body: SUGGESTED_TEMPLATE_BODY, clauses: t.clauses } });
-    await audit(tx, ctx, "modelo_contrato.sugeridos_criados", "ContractTemplate", null, { quantidade: SUGGESTED_TEMPLATES.length });
-    const stuck = await tx.contract.findMany({ where: { companyId: ctx.companyId, status: "NAO_GERADO" }, select: { saleId: true } });
-    for (const c of stuck) await prepareContractForSale(tx, ctx.companyId, c.saleId, { ctx });
-    return { created: SUGGESTED_TEMPLATES.length, refreshed: stuck.length };
+    await createReciboTemplate(tx, ctx.companyId);
+    await audit(tx, ctx, "modelo_contrato.sugeridos_criados", "ContractTemplate", null, { quantidade: 1, formato: RECIBO_CONTRATO });
+    const refreshed = await refreshPreviews(tx, ctx.companyId);
+    return { created: 1, refreshed };
+  });
+}
+
+/**
+ * Agência que já usa modelos em texto: passa a usar o Recibo + Contrato (padrão novo).
+ * Os modelos antigos ficam guardados; as prévias ainda não emitidas são refeitas no formato novo.
+ */
+export async function enableReciboContrato(ctx: Ctx, raw: unknown = {}) {
+  assertCan(ctx, "settings.manage");
+  const { foroCidade } = z.object({ foroCidade: z.string().trim().max(120).default("") }).parse(raw ?? {});
+  return prisma.$transaction(async (tx) => {
+    if (await tx.contractTemplate.count({ where: { companyId: ctx.companyId, format: RECIBO_CONTRATO } }))
+      throw new AppError("A agência já tem o modelo Recibo + Contrato. Edite o modelo existente.", "CONFLICT");
+    const t = await createReciboTemplate(tx, ctx.companyId, foroCidade);
+    await audit(tx, ctx, "modelo_contrato.recibo_contrato_ativado", "ContractTemplate", t.id, { foroCidade });
+    const refreshed = await refreshPreviews(tx, ctx.companyId);
+    return { id: t.id, refreshed };
   });
 }

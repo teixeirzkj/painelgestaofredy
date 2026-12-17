@@ -11,16 +11,17 @@ describe("modelos de contrato sugeridos", () => {
     env = await makeCompany("Modelos");
   });
 
-  it("cria os 5 modelos, atualiza o contrato parado e não duplica", async () => {
+  it("cria o modelo Recibo + Contrato, atualiza o contrato parado e não duplica", async () => {
     const s = await createSale(env.admin, exampleSale(env.client.id, env.supplier.id));
     expect((await prisma.contract.findFirstOrThrow({ where: { saleId: s.id } })).status).toBe("NAO_GERADO");
     const r = await createSuggestedTemplates(env.admin);
-    expect(r).toEqual({ created: 5, refreshed: 1 });
+    expect(r).toEqual({ created: 1, refreshed: 1 });
     const c = await prisma.contract.findFirstOrThrow({ where: { saleId: s.id } });
     expect(c.status).toBe("EM_PREPARACAO");
     expect(c.content).toContain(env.client.name);
+    expect(c.documentJson).toBeTruthy(); // formato novo: recibo + contrato
     await expect(createSuggestedTemplates(env.admin)).rejects.toThrow(/já tem modelos/);
-    expect(await prisma.contractTemplate.count({ where: { companyId: env.company.id } })).toBe(5);
+    expect(await prisma.contractTemplate.count({ where: { companyId: env.company.id } })).toBe(1);
   });
 
   it("vendedor não pode criar modelos", async () => {
