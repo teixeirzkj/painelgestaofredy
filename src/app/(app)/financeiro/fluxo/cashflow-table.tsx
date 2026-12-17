@@ -238,7 +238,7 @@ function EntriesDetail({ detail, column }: { detail: Detail; column: CashflowCol
               {i.category && <span>{i.category}</span>}
               {(i.account || i.method) && <span>{[i.account, i.method].filter(Boolean).join(" · ")}</span>}
               {i.dueDate && <span>Venc. {formatDate(i.dueDate)}</span>}
-              {i.paidDate && <span>{i.source === "transferencia" ? "Em" : out ? "Pago em" : "Recebido em"} {formatDate(i.paidDate)}</span>}
+              {i.paidDate && <span>{i.source === "transferencia" || i.source === "ajuste" ? "Em" : out ? "Pago em" : "Recebido em"} {formatDate(i.paidDate)}</span>}
             </div>
             {i.note && <p className="mt-1 text-xs text-amber-700">{i.note}</p>}
           </li>
@@ -322,6 +322,7 @@ function SaleLink({ sale }: { sale: { id: string; code: string } }) {
 
 function ItemStatus({ i }: { i: Item }) {
   if (i.status === "TRANSFERENCIA") return <Badge tone="violet">Transferência</Badge>;
+  if (i.status === "AJUSTE") return <Badge tone="amber">Ajuste manual</Badge>;
   return (
     <span className="inline-flex flex-wrap items-center gap-1">
       <EntryStatusBadge s={i.status} kind={i.entryKind ?? "receivable"} />

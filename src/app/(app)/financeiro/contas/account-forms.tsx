@@ -7,11 +7,11 @@ import { useAction } from "@/components/use-action";
 import { createTransferAction, reverseTransferAction, saveAccountAction, setAccountActiveAction } from "@/app/actions";
 import { ACCOUNT_TYPES } from "@/lib/constants";
 
-type Account = { id: string; name: string; type: string; bankName: string | null; initialBalanceCents: number; closingDay?: number | null; dueDay?: number | null };
+type Account = { id: string; name: string; type: string; bankName: string | null; initialBalanceCents: number; closingDay?: number | null; dueDay?: number | null; creditLimitCents?: number | null };
 
 export function AccountButton({ account, defaultType, label }: { account?: Account; defaultType?: string; label?: string }) {
   const [open, setOpen] = useState(false);
-  const [d, setD] = useState({ name: account?.name ?? "", type: account?.type ?? defaultType ?? "BANCO", bankName: account?.bankName ?? "", initialBalanceCents: account?.initialBalanceCents ?? 0, closingDay: account?.closingDay ?? null, dueDay: account?.dueDay ?? null });
+  const [d, setD] = useState({ name: account?.name ?? "", type: account?.type ?? defaultType ?? "BANCO", bankName: account?.bankName ?? "", initialBalanceCents: account?.initialBalanceCents ?? 0, closingDay: account?.closingDay ?? null, dueDay: account?.dueDay ?? null, creditLimitCents: account?.creditLimitCents ?? null });
   const card = d.type === "CARTAO_CREDITO";
   const day = (v: string) => (v ? Math.min(Math.max(Number(v), 1), 31) : null);
   const { run, busy } = useAction();
@@ -32,7 +32,7 @@ export function AccountButton({ account, defaultType, label }: { account?: Accou
         title={account ? "Editar conta" : "Nova conta financeira"}
         size="sm"
         footer={
-          <Button loading={busy} onClick={() => run(() => saveAccountAction(account?.id ?? null, card ? { ...d, initialBalanceCents: 0 } : { ...d, closingDay: null, dueDay: null }), { onSuccess: () => setOpen(false) })}>
+          <Button loading={busy} onClick={() => run(() => saveAccountAction(account?.id ?? null, card ? { ...d, initialBalanceCents: 0 } : { ...d, closingDay: null, dueDay: null, creditLimitCents: null }), { onSuccess: () => setOpen(false) })}>
             Salvar
           </Button>
         }
@@ -60,6 +60,9 @@ export function AccountButton({ account, defaultType, label }: { account?: Accou
               </Field>
               <Field label="Dia de vencimento" required>
                 <Input type="number" min={1} max={31} value={d.dueDay ?? ""} onChange={(e) => setD({ ...d, dueDay: day(e.target.value) })} />
+              </Field>
+              <Field label="Limite do cartão" hint="opcional · mostra o limite usado e o disponível" className="col-span-2">
+                <MoneyInput value={d.creditLimitCents ?? 0} onChange={(v) => setD({ ...d, creditLimitCents: v > 0 ? v : null })} />
               </Field>
             </div>
           ) : (

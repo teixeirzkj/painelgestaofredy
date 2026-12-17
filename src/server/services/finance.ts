@@ -23,7 +23,7 @@ import { refreshCommissionStatus, saleScope } from "./sales";
 import { refreshInvoiceStatus } from "./invoices";
 import { assertPayableCategory, categoryMap } from "./admin";
 import { textContains, entryDelegate } from "./query";
-import { applyCardCharge, reverseCardCharge, getCardBillsFor, CARD_BILL_CATEGORY } from "./cards";
+import { applyCardCharge, reverseCardCharge, getCardBillsFor, undoBillAdjustmentTx, CARD_BILL_CATEGORY } from "./cards";
 import { cardBillScheduleFrom } from "@/lib/card-bills";
 import { parseSupplierParts } from "@/lib/supplier-parts";
 import { ATTACHMENT_KINDS, CLIENT_DOC_KINDS, PAYABLE_CATEGORIES, PAYMENT_METHODS, RECEIVABLE_CATEGORIES } from "@/lib/constants";
@@ -614,6 +614,10 @@ async function closeEntryOfCancelledSale(tx: Tx, ctx: Ctx, kind: EntryKind, entr
  * refazer as compras no cartão que ela mesma lançou). Bloqueia se a fatura do cartão já foi paga.
  */
 export async function reverseSettlementTx(tx: Tx, ctx: Ctx, s: { id: string; receivableId: string | null; payableId: string | null; amountCents: number; cardBillsJson: string | null }, reason: string) {
+  // parcelas desta compra ajustadas à mão: o ajuste sai junto com a compra (fica no histórico como desfeito)
+  if (s.cardBillsJson)
+    for (const a of await tx.accountAdjustment.findMany({ where: { settlementId: s.id, kind: "PARCELA", reversedAt: null } }))
+      await undoBillAdjustmentTx(tx, ctx, a, `Compra estornada: ${reason}`);
   await reverseCardCharge(tx, s);
   await tx.settlement.update({ where: { id: s.id }, data: { reversedAt: new Date(), reversalReason: reason } });
   await tx.bankStatementLine.updateMany({ where: { settlementId: s.id }, data: { status: "PENDENTE", settlementId: null } });
@@ -709,20 +713,25 @@ export async function listAccounts(ctx: Ctx, opts: { includeInactive?: boolean }
   return accounts.map((a) => ({ ...a, balanceCents: a.initialBalanceCents + (balances.get(a.id) ?? 0) }));
 }
 
-/** Movimentação realizada por conta até uma data (inclusive). null = sem limite. */
-async function accountBalances(companyId: string, upTo: string | null) {
+/**
+ * Movimentação realizada por conta até uma data (inclusive). null = sem limite.
+ * Inclui os "Ajustes manuais" de saldo (banco/caixa) ainda não desfeitos.
+ */
+export async function accountBalances(companyId: string, upTo: string | null, db: Tx = prisma as unknown as Tx) {
   const dateFilter = upTo ? { date: { lte: upTo } } : {};
-  const [settlements, transfers] = await Promise.all([
-    prisma.settlement.groupBy({
+  const [settlements, transfers, adjustments] = await Promise.all([
+    db.settlement.groupBy({
       by: ["accountId", "kind"],
       where: { companyId, reversedAt: null, ...dateFilter },
       _sum: { amountCents: true },
     }),
-    prisma.transfer.findMany({ where: { companyId, reversedAt: null, ...dateFilter }, select: { fromAccountId: true, toAccountId: true, amountCents: true } }),
+    db.transfer.findMany({ where: { companyId, reversedAt: null, ...dateFilter }, select: { fromAccountId: true, toAccountId: true, amountCents: true } }),
+    db.accountAdjustment.groupBy({ by: ["accountId"], where: { companyId, kind: "SALDO", reversedAt: null, ...dateFilter }, _sum: { amountCents: true } }),
   ]);
   const m = new Map<string, number>();
   const add = (id: string, v: number) => m.set(id, (m.get(id) ?? 0) + v);
   for (const s of settlements) add(s.accountId, (s.kind === "RECEBIMENTO" ? 1 : -1) * (s._sum.amountCents ?? 0));
+  for (const a of adjustments) add(a.accountId, a._sum.amountCents ?? 0);
   for (const t of transfers) {
     add(t.fromAccountId, -t.amountCents);
     add(t.toAccountId, t.amountCents);
@@ -737,7 +746,10 @@ export async function saveAccount(ctx: Ctx, id: string | null, raw: unknown) {
     if (id) {
       const a = await tx.financialAccount.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!a) throw new AppError("Conta não encontrada.", "NOT_FOUND");
-      const hasMovement = (await tx.settlement.count({ where: { accountId: id } })) + (await tx.transfer.count({ where: { OR: [{ fromAccountId: id }, { toAccountId: id }] } }));
+      const hasMovement =
+        (await tx.settlement.count({ where: { accountId: id } })) +
+        (await tx.transfer.count({ where: { OR: [{ fromAccountId: id }, { toAccountId: id }] } })) +
+        (await tx.accountAdjustment.count({ where: { accountId: id } }));
       if (hasMovement && d.initialBalanceCents !== a.initialBalanceCents)
         throw new AppError("A conta já possui movimentações; o saldo inicial não pode ser alterado.");
       await tx.financialAccount.update({ where: { id }, data: d });
@@ -836,8 +848,8 @@ type FlowMove = {
   bucket: string;
   column: CashflowMoveColumn;
   amountCents: number;
-  source: "baixa" | "aberto" | "transferencia";
-  id: string; // id da baixa, do lançamento (receivable/payable) ou da transferência
+  source: "baixa" | "aberto" | "transferencia" | "ajuste";
+  id: string; // id da baixa, do lançamento (receivable/payable), da transferência ou do ajuste manual
   entryKind: EntryKind | null; // para lançamentos em aberto
   dueDate: string | null; // vencimento original do lançamento em aberto
 };
@@ -869,7 +881,7 @@ async function loadCashflow(ctx: Ctx, opts: CashflowFilters) {
     ...(category ? { OR: [{ receivable: { category } }, { payable: { category } }] } : {}),
   };
   const openSelect = { id: true, dueDate: true, amountCents: true, settledCents: true } as const;
-  const [settlements, openRec, openPay, transfers] = await Promise.all([
+  const [settlements, openRec, openPay, transfers, adjustments] = await Promise.all([
     prisma.settlement.findMany({ where: settlementWhere, select: { id: true, date: true, kind: true, amountCents: true } }),
     accountId
       ? Promise.resolve([])
@@ -889,6 +901,13 @@ async function loadCashflow(ctx: Ctx, opts: CashflowFilters) {
           select: { id: true, date: true, toAccountId: true, amountCents: true },
         })
       : Promise.resolve([]),
+    // "Ajuste manual" de saldo (banco/caixa): é dinheiro que o sistema não tinha registrado (não é receita nem despesa)
+    category
+      ? Promise.resolve([])
+      : prisma.accountAdjustment.findMany({
+          where: { companyId: ctx.companyId, kind: "SALDO", reversedAt: null, date: { gte: from, lte: to }, accountId: { in: accIds } },
+          select: { id: true, date: true, amountCents: true },
+        }),
   ]);
   if (category) openingBalance = 0; // por categoria, mostramos apenas o movimento
 
@@ -912,6 +931,8 @@ async function loadCashflow(ctx: Ctx, opts: CashflowFilters) {
     moves.push({ bucket: bucketOf(s.date, g), column: s.kind === "RECEBIMENTO" ? "realizedIn" : "realizedOut", amountCents: s.amountCents, source: "baixa", id: s.id, entryKind: null, dueDate: null });
   for (const tr of transfers)
     moves.push({ bucket: bucketOf(tr.date, g), column: tr.toAccountId === accountId ? "realizedIn" : "realizedOut", amountCents: tr.amountCents, source: "transferencia", id: tr.id, entryKind: null, dueDate: null });
+  for (const a of adjustments)
+    moves.push({ bucket: bucketOf(a.date, g), column: a.amountCents >= 0 ? "realizedIn" : "realizedOut", amountCents: Math.abs(a.amountCents), source: "ajuste", id: a.id, entryKind: null, dueDate: null });
 
   return { openingBalance, keys, moves, today: t };
 }
@@ -1051,6 +1072,7 @@ async function describeFlowMoves(ctx: Ctx, moves: FlowMove[], o: { from: string;
   const recIds = ids("aberto", "receivable");
   const payIds = ids("aberto", "payable");
   const transferIds = ids("transferencia");
+  const adjustmentIds = ids("ajuste");
   const companyId = ctx.companyId;
   const recInclude = { client: { select: { name: true } }, supplier: { select: { name: true } }, sale: { select: { id: true, code: true } } } as const;
   const payInclude = {
@@ -1059,7 +1081,7 @@ async function describeFlowMoves(ctx: Ctx, moves: FlowMove[], o: { from: string;
     sale: { select: { id: true, code: true } },
     commission: { select: { seller: { select: { name: true } } } },
   } as const;
-  const [settlements, recs, pays, transfers, cats] = await Promise.all([
+  const [settlements, recs, pays, transfers, cats, adjustments] = await Promise.all([
     settlementIds.length
       ? prisma.settlement.findMany({
           where: { companyId, id: { in: settlementIds } },
@@ -1072,12 +1094,14 @@ async function describeFlowMoves(ctx: Ctx, moves: FlowMove[], o: { from: string;
       ? prisma.transfer.findMany({ where: { companyId, id: { in: transferIds } }, include: { fromAccount: { select: { name: true } }, toAccount: { select: { name: true } } } })
       : Promise.resolve([]),
     payIds.length || settlementIds.length ? categoryMap(companyId) : Promise.resolve(new Map<string, { name: string }>()),
+    adjustmentIds.length ? adjustmentRows(companyId, adjustmentIds) : Promise.resolve([]),
   ]);
   const byId = <T extends { id: string }>(rows: T[]) => new Map(rows.map((r) => [r.id, r]));
   const sMap = byId(settlements);
   const rMap = byId(recs);
   const pMap = byId(pays);
   const tMap = byId(transfers);
+  const aMap = byId(adjustments);
 
   type Rec = (typeof recs)[number];
   type Pay = (typeof pays)[number];
@@ -1147,6 +1171,30 @@ async function describeFlowMoves(ctx: Ctx, moves: FlowMove[], o: { from: string;
         discountCents: 0,
         note,
       });
+    } else if (m.source === "ajuste") {
+      const a = aMap.get(m.id);
+      if (!a) continue;
+      out.push({
+        key: `a:${a.id}`,
+        source: "ajuste",
+        entryKind: null,
+        entryId: null,
+        description: `Ajuste manual: ${a.reason}`,
+        counterparty: a.userName,
+        sale: null,
+        category: "Ajuste manual",
+        account: a.accountName,
+        method: null,
+        dueDate: null,
+        paidDate: a.date,
+        status: "AJUSTE",
+        installment: null,
+        amountCents: m.amountCents,
+        originalCents: null,
+        interestCents: 0,
+        discountCents: 0,
+        note: `Feito por ${a.userName ?? "—"} em ${formatDate(a.createdAt.toISOString().slice(0, 10))}${a.targetBalanceCents != null ? ` · saldo do banco informado: ${money(a.targetBalanceCents)}` : ""}`,
+      });
     } else {
       const tr = tMap.get(m.id);
       if (!tr) continue;
@@ -1174,6 +1222,15 @@ async function describeFlowMoves(ctx: Ctx, moves: FlowMove[], o: { from: string;
     }
   }
   return out;
+}
+
+/** Ajustes manuais com o nome da conta e de quem fez (para o detalhe do fluxo e o histórico). */
+export async function adjustmentRows(companyId: string, ids: string[]) {
+  const rows = await prisma.accountAdjustment.findMany({ where: { companyId, id: { in: ids } }, include: { account: { select: { name: true } } } });
+  const userIds = [...new Set(rows.flatMap((r) => [r.createdById, r.reversedById]).filter((x): x is string => !!x))];
+  const users = userIds.length ? await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } }) : [];
+  const name = new Map(users.map((u) => [u.id, u.name]));
+  return rows.map((r) => ({ ...r, accountName: r.account.name, userName: r.createdById ? (name.get(r.createdById) ?? null) : null, reversedByName: r.reversedById ? (name.get(r.reversedById) ?? null) : null }));
 }
 
 // ---------------------------------------------------------------------------

@@ -8,7 +8,7 @@ import { prisma, type Tx } from "../db";
 import { assertCan, type Ctx } from "../context";
 import { AppError } from "../errors";
 import { audit } from "../audit";
-import { billMonthOf, cardBillSchedule, cardPlan, BILL_MONTH_RE } from "@/lib/card-bills";
+import { billMonthOf, cardBillSchedule, cardBillScheduleFrom, cardPlan, BILL_MONTH_RE } from "@/lib/card-bills";
 import { formatBRL } from "@/lib/money";
 import { formatDate } from "@/lib/dates";
 import { entryStatus } from "@/lib/finance";
@@ -58,7 +58,7 @@ export function removePurchaseLine(notes: string | null, ref: { line?: string; c
   return lines.filter(Boolean).join("\n") || null;
 }
 
-const isPaidBill = (b: { status: string; amountCents: number; settledCents: number }) => b.status === "PAGO" || (b.amountCents > 0 && b.settledCents >= b.amountCents);
+export const isPaidBill = (b: { status: string; amountCents: number; settledCents: number }) => b.status === "PAGO" || (b.amountCents > 0 && b.settledCents >= b.amountCents);
 
 /**
  * Primeira fatura já paga em que a compra cairia (ou null). A baixa feita pela tela recusa;
@@ -76,7 +76,7 @@ export function paidBillMessage(label: string, cardName: string) {
   return `A fatura de ${label} do cartão "${cardName}" já está paga. Escolha a fatura seguinte ou estorne o pagamento dessa fatura primeiro.`;
 }
 
-async function ensureCardCategory(tx: Tx, companyId: string) {
+export async function ensureCardCategory(tx: Tx, companyId: string) {
   await tx.expenseCategory.upsert({
     where: { companyId_code: { companyId, code: CARD_BILL_CATEGORY } },
     create: { companyId, code: CARD_BILL_CATEGORY, name: "Fatura do cartão da agência", group: "Outros", system: true, inDre: false, sortOrder: 999 },
@@ -84,7 +84,7 @@ async function ensureCardCategory(tx: Tx, companyId: string) {
   });
 }
 
-async function refreshBill(tx: Tx, id: string) {
+export async function refreshBill(tx: Tx, id: string) {
   const p = await tx.payable.findUniqueOrThrow({ where: { id } });
   const status = p.amountCents <= 0 ? "CANCELADO" : entryStatus(p.amountCents, p.settledCents, false);
   await tx.payable.update({ where: { id }, data: { status, cancelledAt: status === "CANCELADO" ? new Date() : null } });
@@ -141,6 +141,61 @@ export async function applyCardCharge(
     lancadoNasFaturasCents: bills.reduce((t, b) => t + b.cents, 0),
   });
   return { bills, plan };
+}
+
+// ---------------------------------------------------------------------------
+// Ajustes manuais na fatura (AccountAdjustment FATURA/PARCELA): mudam o valor da fatura, com motivo
+// ---------------------------------------------------------------------------
+
+const signedBRL = (c: number) => `${c > 0 ? "+" : c < 0 ? "−" : ""} ${formatBRL(Math.abs(c))}`.trim();
+
+/** Linha gravada nas notas da fatura para o ajuste (a mesma conta é refeita para tirar a linha ao desfazer). */
+export function adjustmentLine(a: { date: string; reason: string; amountCents: number; label?: string | null }) {
+  return `${formatDate(a.date)} · Ajuste manual${a.label ? ` (${a.label})` : ""}: ${a.reason.slice(0, 80)} · ${signedBRL(a.amountCents)}`;
+}
+export const isAdjustmentLine = (line: string) => line.includes(" · Ajuste manual");
+
+/** Fatura do cartão de um mês (cria vazia se ainda não existe, como faz a compra). */
+export async function billOfMonth(tx: Tx, companyId: string, account: CardAccount, month: string, create: boolean) {
+  const sourceKey = `cartao:${account.id}:${month}`;
+  const existing = await tx.payable.findUnique({ where: { companyId_sourceKey: { companyId, sourceKey } } });
+  if (existing || !create) return existing;
+  if (!account.closingDay || !account.dueDay) throw new AppError(`Informe o dia de fechamento e o dia de vencimento do cartão "${account.name}" em Contas e saldos.`);
+  await ensureCardCategory(tx, companyId);
+  const [b] = cardBillScheduleFrom(month, account.closingDay, account.dueDay, 1);
+  return tx.payable.create({
+    data: { companyId, sourceKey, origin: "CARTAO", description: `Fatura ${account.name} · ${b.label}`, category: CARD_BILL_CATEGORY, amountCents: 0, dueDate: b.dueDate, method: "BOLETO", status: "PENDENTE" },
+  });
+}
+
+/**
+ * Soma `delta` (com sinal) no valor da fatura, sem deixar abaixo do que já foi pago e sem mexer em fatura já paga.
+ * `addLine`/`removeLine`: linha do ajuste nas notas da fatura.
+ */
+export async function applyBillDelta(tx: Tx, billId: string, delta: number, lines: { addLine?: string; removeLine?: string }) {
+  const bill = await tx.payable.findUniqueOrThrow({ where: { id: billId } });
+  if (bill.status !== "CANCELADO" && isPaidBill(bill) && bill.amountCents > 0)
+    throw new AppError(`A fatura "${bill.description}" já está paga. Estorne o pagamento da fatura antes de ajustar.`);
+  const next = bill.amountCents + delta;
+  if (next < 0) throw new AppError(`O ajuste deixaria a fatura "${bill.description}" negativa.`);
+  if (next < bill.settledCents) throw new AppError(`A fatura "${bill.description}" já tem ${formatBRL(bill.settledCents)} pago; o valor não pode ficar menor que isso.`);
+  let notes = bill.notes;
+  if (lines.removeLine) notes = removePurchaseLine(notes, { line: lines.removeLine, cents: 0 });
+  if (lines.addLine) notes = [notes, lines.addLine].filter(Boolean).join("\n").slice(-4000);
+  await tx.payable.update({ where: { id: billId }, data: { amountCents: next, notes, ...(bill.status === "CANCELADO" ? { status: "PENDENTE", cancelledAt: null } : {}) } });
+  await refreshBill(tx, billId);
+}
+
+/** Desfaz um ajuste de fatura/parcela (devolve o valor da fatura) e marca o ajuste como desfeito. */
+export async function undoBillAdjustmentTx(
+  tx: Tx,
+  ctx: Ctx,
+  a: { id: string; kind: string; date: string; reason: string; amountCents: number; label: string | null; billPayableId: string | null },
+  reason: string,
+) {
+  if (a.billPayableId) await applyBillDelta(tx, a.billPayableId, -a.amountCents, { removeLine: adjustmentLine(a) });
+  await tx.accountAdjustment.update({ where: { id: a.id }, data: { reversedAt: new Date(), reversedById: ctx.userId, reversalReason: reason } });
+  await audit(tx, ctx, "conta.ajuste_desfeito", "AccountAdjustment", a.id, { kind: a.kind, amountCents: a.amountCents, motivo: reason });
 }
 
 /** Em quais faturas do cartão caiu cada baixa (para mostrar no histórico da conta). */
@@ -238,8 +293,9 @@ export async function listCards(ctx: Ctx) {
       active: c.active,
       closingDay: c.closingDay,
       dueDay: c.dueDay,
+      creditLimitCents: c.creditLimitCents,
       openCents: mine.reduce((t, b) => t + b.amountCents - b.settledCents, 0),
-      bills: mine.map((b) => ({ ...b, month: b.sourceKey!.split(":")[2], openCents: b.amountCents - b.settledCents, purchases: (b.notes ?? "").split("\n").filter(Boolean) })),
+      bills: mine.map((b) => ({ ...b, month: b.sourceKey!.split(":")[2], openCents: b.amountCents - b.settledCents, purchases: (b.notes ?? "").split("\n").filter((l) => l && !isAdjustmentLine(l)) })),
     };
   });
 }

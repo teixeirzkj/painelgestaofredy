@@ -65,6 +65,7 @@ model Company {
   settlements        Settlement[]
   accounts           FinancialAccount[]
   transfers          Transfer[]
+  accountAdjustments AccountAdjustment[]
   commissions        Commission[]
   contractTemplates  ContractTemplate[]
   contracts          Contract[]
@@ -502,14 +503,46 @@ model FinancialAccount {
   dueDay              Int? // cartão de crédito da agência: dia de vencimento da fatura
   bankName            String?
   initialBalanceCents Int      @default(0)
+  creditLimitCents    Int? // cartão de crédito da agência: limite total (opcional)
   active              Boolean  @default(true)
   createdAt           DateTime @default(now())
 
+  adjustments       AccountAdjustment[]
   settlements       Settlement[]
   transfersOut      Transfer[]          @relation("TransferFrom")
   transfersIn       Transfer[]          @relation("TransferTo")
   statementLines    BankStatementLine[]
   supplierCardItems SaleItem[]          @relation("SaleItemSupplierCard")
+}
+
+/**
+ * Ajuste manual (banco/caixa ou cartão), sempre com motivo, quem e quando; desfazer = reversedAt (nada é apagado).
+ * - SALDO:   banco/caixa — diferença (amountCents, com sinal) que entra no saldo e no extrato na data;
+ *            targetBalanceCents = saldo do banco informado (quando o ajuste foi pelo saldo).
+ * - FATURA:  cartão — soma (ou tira) amountCents da fatura billPayableId (ex.: IOF, anuidade, estorno da operadora).
+ * - PARCELA: cartão — muda o valor de uma parcela (settlementId) na fatura billPayableId; amountCents = diferença.
+ */
+model AccountAdjustment {
+  id                 String           @id @default(cuid())
+  companyId          String
+  company            Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  accountId          String
+  account            FinancialAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  kind               String // SALDO | FATURA | PARCELA
+  date               String
+  amountCents        Int
+  targetBalanceCents Int?
+  billPayableId      String?
+  settlementId       String?
+  label              String? // ex.: "parcela 3/10 · Hotel X"
+  reason             String
+  createdById        String?
+  createdAt          DateTime         @default(now())
+  reversedAt         DateTime?
+  reversedById       String?
+  reversalReason     String?
+
+  @@index([companyId, accountId, date])
 }
 
 model Transfer {

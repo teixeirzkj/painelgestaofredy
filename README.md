@@ -94,6 +94,7 @@ Cada produto da venda tem um **modelo comercial**:
 - **Lucro bruto** = Σ(valor − custo) + comissões de fornecedor + taxas − descontos − comissão do vendedor.
 - **Margem** = lucro bruto ÷ faturamento.
 - **Caixa** = baixas efetivas (data do pagamento). Transferências entre contas não são receita nem despesa.
+- **Ajuste manual** (Financeiro → Contas e saldos → clicar na conta): no banco/caixa, "Ajustar saldo" (pelo saldo do banco ou pela diferença) entra no saldo, no extrato e no fluxo realizado, sem ser receita nem despesa. No cartão: página com as faturas mês a mês (aberta/fechada/paga) e os lançamentos de cada uma, limite usado/disponível, "Novo lançamento no cartão", editar/excluir compra lançada à mão, ajuste de parcela e ajuste na fatura. Compra que veio de venda só é alterada pela venda (aqui, só o ajuste da parcela). Todo ajuste guarda motivo, quem e quando (`AccountAdjustment`) e pode ser desfeito (fica como desfeito no histórico); fatura paga não aceita ajuste.
 - A comissão do vendedor gera **um** registro de comissão e **uma** conta a pagar (categoria Comissões); o lucro é calculado pela venda, não pela soma das despesas, então não há dupla contagem.
 
 Faturamento inclui RAV/DU cobradas do cliente. Exemplo obrigatório: faturamento R$ 8.000 · receita própria R$ 1.500 · lucro bruto R$ 1.300 · margem 16,25%.

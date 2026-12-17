@@ -4,7 +4,7 @@ import { listAccounts, listTransfers } from "@/server/services/finance";
 import { listCards } from "@/server/services/cards";
 import Link from "next/link";
 import { CreditCard } from "lucide-react";
-import { Card, CardHeader, Table, Td, Th, Badge } from "@/components/ui";
+import { Card, CardHeader, Table, Td, Th, Badge, LinkButton } from "@/components/ui";
 import { formatBRL } from "@/lib/money";
 import { formatDate } from "@/lib/dates";
 import { ACCOUNT_TYPES } from "@/lib/constants";
@@ -26,7 +26,7 @@ export default async function AccountsPage() {
     <div className="space-y-6">
     <div className="grid gap-6 xl:grid-cols-5">
       <Card className="xl:col-span-3">
-        <CardHeader title="Contas financeiras" description="Bancos, caixa físico e contas de recebíveis. O saldo considera apenas baixas efetivas e transferências." action={canManage && <AccountButton />} />
+        <CardHeader title="Contas financeiras" description="Bancos, caixa físico e contas de recebíveis. O saldo considera baixas efetivas, transferências e ajustes manuais. Clique na conta para ver o extrato e ajustar o saldo." action={canManage && <AccountButton />} />
         <Table>
           <thead>
             <tr>
@@ -41,7 +41,9 @@ export default async function AccountsPage() {
             {accounts.map((a) => (
               <tr key={a.id} className={a.active ? "" : "opacity-50"}>
                 <Td>
-                  <p className="font-medium">{a.name}</p>
+                  <Link href={`/financeiro/contas/${a.id}`} className="font-medium text-brand-700 hover:underline">
+                    {a.name}
+                  </Link>
                   {a.bankName && <p className="text-xs text-muted">{a.bankName}</p>}
                 </Td>
                 <Td>
@@ -102,7 +104,7 @@ export default async function AccountsPage() {
       <Card>
         <CardHeader
           title="Cartões de crédito da agência"
-          description={'Compra feita no cartão da agência? Em Contas a pagar > Nova despesa, escolha o cartão em "Como foi pago" (ou, numa conta já lançada, clique em Registrar pagamento e escolha o cartão). Na venda, o produto com "A agência paga com o cartão de crédito da agência" já lança a compra sozinho. O valor entra na fatura do mês certo, que vira uma conta a pagar no vencimento do cartão.'}
+          description={'Clique no cartão para ver as faturas mês a mês, lançar uma compra no cartão e fazer ajustes. Também dá para lançar em Contas a pagar > Nova despesa, escolhendo o cartão em "Como foi pago". Na venda, o produto com "A agência paga com o cartão de crédito da agência" já lança a compra sozinho. O valor entra na fatura do mês certo, que vira uma conta a pagar no vencimento do cartão.'}
           action={canManage && <AccountButton defaultType="CARTAO_CREDITO" label="Novo cartão" />}
         />
         {cards.length === 0 ? (
@@ -116,7 +118,9 @@ export default async function AccountsPage() {
                     <CreditCard className="h-4 w-4" />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <p className="font-medium">{c.name}</p>
+                    <Link href={`/financeiro/contas/${c.id}`} className="font-medium text-brand-700 hover:underline">
+                      {c.name}
+                    </Link>
                     <p className="text-xs text-muted">
                       Fecha dia {c.closingDay ?? "?"} · vence dia {c.dueDay ?? "?"}
                     </p>
@@ -125,9 +129,12 @@ export default async function AccountsPage() {
                     <p className="text-xs text-muted">Em aberto nas faturas</p>
                     <p className="tabular font-semibold">{formatBRL(c.openCents)}</p>
                   </div>
+                  <LinkButton href={`/financeiro/contas/${c.id}`} variant="outline" size="sm">
+                    Faturas e lançamentos
+                  </LinkButton>
                   {canManage && (
                     <span className="flex gap-1">
-                      <AccountButton account={{ id: c.id, name: c.name, type: "CARTAO_CREDITO", bankName: null, initialBalanceCents: 0, closingDay: c.closingDay, dueDay: c.dueDay }} />
+                      <AccountButton account={{ id: c.id, name: c.name, type: "CARTAO_CREDITO", bankName: null, initialBalanceCents: 0, closingDay: c.closingDay, dueDay: c.dueDay, creditLimitCents: c.creditLimitCents }} />
                       <AccountToggle id={c.id} active={c.active} />
                     </span>
                   )}
@@ -137,7 +144,7 @@ export default async function AccountsPage() {
                     {shownBills(c)
                       .map((b) => (
                         <li key={b.id}>
-                          <Link href={`/financeiro/pagar?abrir=${b.id}`} className="block rounded-lg border border-line px-3 py-2 text-sm hover:bg-slate-50">
+                          <Link href={`/financeiro/contas/${c.id}`} className="block rounded-lg border border-line px-3 py-2 text-sm hover:bg-slate-50">
                             <span className="flex items-center justify-between gap-2">
                               <span className="font-medium">{b.description.split(" · ").pop()}</span>
                               {b.openCents > 0 ? <span className="tabular font-semibold">{formatBRL(b.openCents)}</span> : <Badge tone="green">Paga</Badge>}

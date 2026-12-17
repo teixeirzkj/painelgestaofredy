@@ -339,7 +339,47 @@ export const accountSchema = z.object({
   initialBalanceCents: z.number().int().min(-2_000_000_000).max(2_000_000_000).default(0),
   closingDay: z.number().int().min(1).max(31).nullable().optional(),
   dueDay: z.number().int().min(1).max(31).nullable().optional(),
+  creditLimitCents: cents.nullable().optional(),
 }).refine((a) => a.type !== "CARTAO_CREDITO" || (a.closingDay && a.dueDay), { message: "Informe o dia de fechamento e o dia de vencimento do cartão.", path: ["closingDay"] });
+
+/** Motivo obrigatório dos ajustes manuais (fica no histórico). */
+const adjustReason = z.string().trim().min(3, "Informe o motivo (fica no histórico).").max(300);
+const signedCents = z.number().int("Valor inválido.").min(-2_000_000_000).max(2_000_000_000);
+
+/** Banco/caixa: "Ajustar saldo" pelo saldo que o banco mostra OU pela diferença. */
+export const balanceAdjustSchema = z
+  .object({
+    date: isoDate,
+    mode: z.enum(["SALDO", "DIFERENCA"]),
+    targetBalanceCents: signedCents.optional().nullable(),
+    amountCents: signedCents.optional().nullable(),
+    reason: adjustReason,
+  })
+  .refine((d) => (d.mode === "SALDO" ? d.targetBalanceCents != null : !!d.amountCents), { message: "Informe o valor.", path: ["amountCents"] });
+
+/** Cartão: ajuste na fatura (soma ou tira um valor: IOF, anuidade, estorno da operadora...). */
+export const billAdjustSchema = z.object({
+  billMonth,
+  amountCents: signedCents.refine((v) => v !== 0, "Informe o valor do ajuste."),
+  reason: adjustReason,
+});
+
+/** Cartão: novo valor de uma parcela de uma compra, numa fatura. */
+export const parcelAdjustSchema = z.object({
+  settlementId: id,
+  billPayableId: id,
+  newCents: cents,
+  reason: adjustReason,
+});
+
+/** Cartão: editar uma compra lançada à mão (descrição e valor total). */
+export const cardPurchaseEditSchema = z.object({
+  description: z.string().trim().min(2, "Informe a descrição.").max(200),
+  amountCents: cents.refine((v) => v > 0, "Informe o valor."),
+  reason: adjustReason,
+});
+
+export const adjustReasonSchema = z.object({ reason: adjustReason });
 
 export const transferSchema = z
   .object({

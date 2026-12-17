@@ -23,6 +23,7 @@ import * as ops from "@/server/services/ops";
 import { toResult, AppError, type ActionResult } from "@/server/errors";
 import * as sales from "@/server/services/sales";
 import * as finance from "@/server/services/finance";
+import * as accountDetail from "@/server/services/account-detail";
 import * as clientImport from "@/server/services/client-import";
 import * as monde from "@/server/services/monde";
 import * as operatorImport from "@/server/services/operator-import";
@@ -165,6 +166,13 @@ export const saveAccountAction = async (id: string | null, input: unknown) => ac
 export const setAccountActiveAction = async (id: string, active: boolean) => act((ctx) => finance.setAccountActive(ctx, id, active), "Conta atualizada.");
 export const createTransferAction = async (input: unknown) => act((ctx) => finance.createTransfer(ctx, input), "Transferência registrada.");
 export const reverseTransferAction = async (id: string) => act((ctx) => finance.reverseTransfer(ctx, id), "Transferência estornada.");
+// Contas e saldos → página da conta: ajustes manuais (sempre com motivo) e compras no cartão
+export const adjustBalanceAction = async (accountId: string, input: unknown) => act((ctx) => accountDetail.adjustBalance(ctx, accountId, input), "Saldo ajustado.");
+export const adjustCardBillAction = async (accountId: string, input: unknown) => act((ctx) => accountDetail.adjustCardBill(ctx, accountId, input), "Fatura ajustada.");
+export const adjustCardParcelAction = async (accountId: string, input: unknown) => act((ctx) => accountDetail.adjustCardParcel(ctx, accountId, input), "Parcela ajustada.");
+export const reverseAdjustmentAction = async (id: string, input: unknown) => act((ctx) => accountDetail.reverseAdjustment(ctx, id, input), "Ajuste desfeito.");
+export const editCardPurchaseAction = async (settlementId: string, input: unknown) => act((ctx) => accountDetail.editCardPurchase(ctx, settlementId, input), "Compra atualizada.");
+export const deleteCardPurchaseAction = async (settlementId: string, input: unknown) => act((ctx) => accountDetail.deleteCardPurchase(ctx, settlementId, input), "Compra excluída.");
 export const importStatementAction = async (accountId: string, csv: string) => act((ctx) => reconciliation.importStatement(ctx, accountId, csv));
 export const matchStatementAction = async (lineId: string, settlementId: string) => act((ctx) => reconciliation.matchStatementLine(ctx, lineId, settlementId), "Lançamento conciliado.");
 export const setStatementStatusAction = async (lineId: string, status: "IGNORADO" | "PENDENTE") => act((ctx) => reconciliation.setStatementLineStatus(ctx, lineId, status));
