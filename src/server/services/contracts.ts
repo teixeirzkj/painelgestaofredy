@@ -10,6 +10,7 @@ import { PAYMENT_METHODS, PRODUCT_TYPES } from "@/lib/constants";
 import { formatDocument } from "@/lib/utils";
 import { clientIdentity } from "@/lib/client-identity";
 import { clientPayText, parseClientPays } from "@/lib/client-pay";
+import { parseSupplierParts, supplierPartText } from "@/lib/supplier-parts";
 import { PRODUCT_TYPES as PT } from "@/lib/constants";
 import { SUGGESTED_TEMPLATES, SUGGESTED_TEMPLATE_BODY } from "./contract-defaults";
 
@@ -34,11 +35,20 @@ export const CONTRACT_VARIABLES: { key: string; label: string; required?: boolea
   { key: "venda.localizador", label: "Localizador" },
   { key: "venda.valor_total", label: "Valor total", required: true },
   { key: "venda.produtos", label: "Lista de produtos", required: true },
-  { key: "venda.pagamento", label: "Condições de pagamento", required: true },
+  { key: "venda.pagamento", label: "Condições de pagamento (como o cliente pagou: à agência e direto ao fornecedor)", required: true },
+  { key: "pagamento.cliente_agencia", label: "Pagamentos do cliente à agência (parcelas)" },
+  { key: "pagamento.cliente_fornecedor", label: "Pagamentos do cliente direto ao fornecedor" },
   { key: "venda.lista_passageiros", label: "Lista de passageiros" },
   { key: "vendedor.nome", label: "Vendedor" },
   { key: "clausulas", label: "Cláusulas específicas do produto" },
 ];
+
+/**
+ * Variáveis INTERNAS (como a agência pagou o fornecedor: cartão da agência, boleto, Pix…). Nunca vão para o contrato:
+ * não aparecem na lista do editor de modelos e, se alguém digitar {{interno....}} num modelo, sai em branco.
+ * Ficam disponíveis só para telas internas (ver internalSupplierPaymentText).
+ */
+export const INTERNAL_VARIABLES = ["interno.pagamento_fornecedor"] as const;
 
 type SaleForContract = NonNullable<Awaited<ReturnType<typeof loadSaleForContract>>>;
 
@@ -122,26 +132,53 @@ function clientPayWay(i: PayItem) {
  * Condições de pagamento do contrato: as parcelas que a agência recebe e, à parte, os produtos que o cliente paga
  * direto ao fornecedor (esses não geram parcelas na agência, então sem isto o contrato ficava sempre "em branco").
  */
-export function paymentText(planJson: string, items: PayItem[]) {
+/** Lado CONTRATUAL, separado: o que o cliente pagou à agência (parcelas) e o que pagou direto ao fornecedor. */
+export function clientPaymentParts(planJson: string, items: PayItem[]) {
   const plan = JSON.parse(planJson) as PlanRow[];
-  // Itens pagos direto ao fornecedor: modelo Comissão (valor cheio) e misto ("os dois", só a parte direta).
-  const direct = items
+  const direct = directLines(items);
+  return { toAgency: planLines(plan), toSupplier: direct.join("\n") };
+}
+
+function directLines(items: PayItem[]) {
+  return items
     .map((i) => {
       if (i.supplierPayment === "CLIENTE_DIRETO" && i.priceCents > 0) return { i, amount: i.priceCents, partial: false };
       const dc = i.clientDirectCents ?? 0;
       if (i.commercialModel && i.commercialModel !== "COMISSAO" && dc > 0) return { i, amount: dc, partial: true };
       return null;
     })
-    .filter((x): x is { i: PayItem; amount: number; partial: boolean } => x !== null);
-  const parts: string[] = [];
-  if (plan.length) parts.push(direct.length ? `Pago à agência:\n${planLines(plan)}` : planLines(plan));
-  if (direct.length) {
-    const lines = direct.map(
+    .filter((x): x is { i: PayItem; amount: number; partial: boolean } => x !== null)
+    .map(
       ({ i, amount, partial }) =>
         `- ${PRODUCT_TYPES.label(i.productType)}${i.description ? `: ${i.description}` : ""} — ${formatBRL(amount)}${partial ? " (parte do valor; o restante é pago à agência)" : ""}, pago pelo cliente diretamente ${i.supplier ? `ao fornecedor ${i.supplier.name}` : "ao fornecedor"}${clientPayWay(i)}`,
     );
-    parts.push(`Pago pelo cliente diretamente ao fornecedor, conforme as condições do fornecedor:\n${lines.join("\n")}`);
-  }
+}
+
+/**
+ * Lado INTERNO: como a agência pagou os fornecedores dos produtos pagos em várias formas. NÃO é variável de contrato
+ * (valor de {{interno.pagamento_fornecedor}}, que sai sempre em branco no contrato).
+ * `cardNames`: nome dos cartões da agência por id.
+ */
+export function internalSupplierPaymentText(
+  items: { productType: string; description: string | null; supplierPayment: string; supplierPartsJson?: string | null; supplier: { name: string } | null }[],
+  cardNames: Map<string, string> = new Map(),
+) {
+  return items
+    .filter((i) => i.supplierPayment === "DIVIDIDO")
+    .map((i) => {
+      const parts = parseSupplierParts(i.supplierPartsJson).map((p) => supplierPartText(p, p.cardAccountId ? cardNames.get(p.cardAccountId) : null));
+      return `- ${PRODUCT_TYPES.label(i.productType)}${i.supplier ? ` (${i.supplier.name})` : ""}: ${parts.join(" + ")}`;
+    })
+    .join("\n");
+}
+
+export function paymentText(planJson: string, items: PayItem[]) {
+  const plan = JSON.parse(planJson) as PlanRow[];
+  // Itens pagos direto ao fornecedor: modelo Comissão (valor cheio) e misto ("os dois", só a parte direta).
+  const direct = directLines(items);
+  const parts: string[] = [];
+  if (plan.length) parts.push(direct.length ? `Pago à agência:\n${planLines(plan)}` : planLines(plan));
+  if (direct.length) parts.push(`Pago pelo cliente diretamente ao fornecedor, conforme as condições do fornecedor:\n${direct.join("\n")}`);
   return parts.join("\n\n");
 }
 
@@ -159,6 +196,8 @@ export function buildVariables(sale: SaleForContract): Record<string, string> {
     "venda.valor_total": formatBRL(sale.grossCents),
     "venda.produtos": sale.items.map(itemLine).join("\n"),
     "venda.pagamento": paymentText(sale.paymentPlanJson, sale.items),
+    "pagamento.cliente_agencia": clientPaymentParts(sale.paymentPlanJson, sale.items).toAgency,
+    "pagamento.cliente_fornecedor": clientPaymentParts(sale.paymentPlanJson, sale.items).toSupplier,
     "venda.lista_passageiros": sale.passengers.map((p) => `- ${p.name}`).join("\n"),
     "vendedor.nome": sale.seller.name,
   };
@@ -201,6 +240,14 @@ export function buildTripVariables(trip: { code: string; destination: string | n
     "venda.valor_total": formatBRL(sales.reduce((a, s) => a + s.grossCents, 0)),
     "venda.produtos": sales.flatMap((s) => s.items.map((i) => (multi ? `${itemLine(i)} · venda ${s.code}` : itemLine(i)))).join("\n"),
     "venda.pagamento": payments.join("\n\n"),
+    "pagamento.cliente_agencia": sales
+      .map((s) => clientPaymentParts(s.paymentPlanJson, s.items).toAgency)
+      .filter(Boolean)
+      .join("\n"),
+    "pagamento.cliente_fornecedor": sales
+      .map((s) => clientPaymentParts(s.paymentPlanJson, s.items).toSupplier)
+      .filter(Boolean)
+      .join("\n"),
     "venda.lista_passageiros": [...pax.values()].map((n) => `- ${n}`).join("\n"),
     "vendedor.nome": uniq(sales.map((s) => s.seller.name)).join(", "),
   };
@@ -220,6 +267,8 @@ export function renderTemplate(body: string, clauses: string, vars: Record<strin
   const used = new Set<string>();
   const fill = (text: string) =>
     text.replace(/\{\{\s*([a-z_.]+)\s*\}\}/g, (_, key: string) => {
+      // pagamento interno da agência ao fornecedor nunca vai para o contrato do cliente
+      if (key.startsWith("interno.")) return "";
       used.add(key);
       const v = vars[key];
       if (!v) {

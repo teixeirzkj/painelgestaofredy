@@ -75,6 +75,7 @@ export const SUPPLIER_PAYMENTS = labels({
   FATURADO: "A agência paga depois (faturado / boleto)",
   CARTAO_AGENCIA: "A agência paga com o cartão de crédito da agência",
   A_VISTA: "A agência paga à vista (pix, transferência, dinheiro ou débito)",
+  DIVIDIDO: "A agência paga em mais de uma forma (ex.: cartão + boleto)",
 });
 export type SupplierPayment = (typeof SUPPLIER_PAYMENTS.values)[number];
 
@@ -83,6 +84,7 @@ export const SUPPLIER_PAYMENT_HELP: Record<SupplierPayment, string> = {
   FATURADO: "O cliente paga a agência e a agência paga o fornecedor no vencimento. Vira uma conta a pagar.",
   CARTAO_AGENCIA: "A conta do fornecedor já nasce paga e o valor entra na fatura do cartão escolhido.",
   A_VISTA: "Vira uma conta a pagar com a forma escolhida; o financeiro dá a baixa na conta bancária usada.",
+  DIVIDIDO: "Cada forma vira o seu lançamento: cartão vai para a fatura, à vista e faturado viram contas a pagar. É interno: não vai para o contrato.",
 };
 
 /**

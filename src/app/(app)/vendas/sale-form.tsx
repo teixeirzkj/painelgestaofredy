@@ -45,6 +45,7 @@ import {
 } from "@/lib/constants";
 import { billMonthLabel, billMonthOf, cardPlan } from "@/lib/card-bills";
 import { cn, formatDocument, newKey, shortText } from "@/lib/utils";
+import { SUPPLIER_PART_METHODS, SUPPLIER_PART_METHOD_VALUES, SUPPLIER_PARTS_MAX, supplierPartsTotal, type SupplierPart } from "@/lib/supplier-parts";
 import { mixedAgencyPart, mixedGap as splitGap, typeAgencyPart, typeClientDirect } from "@/lib/mixed-split";
 import { AiImport } from "./ai-import";
 import { CLIENT_PAY_METHODS, CLIENT_PAY_METHOD_VALUES, CLIENT_PAYMENTS_MAX, canSplit, clientPayText, type ClientPay } from "@/lib/client-pay";
@@ -96,6 +97,8 @@ type SupplierPayFields = {
   supplierPaidCents: number | null;
   /** Vencimento do "a receber do fornecedor" quando a agência paga a mais (ISO; "" = regra do over). */
   supplierRefundDueDate: string;
+  /** DIVIDIDO: formas com que a agência paga o fornecedor (interno; não vai para o contrato). */
+  supplierParts: SupplierPart[];
 };
 type AgencyCard = { id: string; name: string; closingDay: number | null; dueDay: number | null; ready: boolean };
 type Payment = { key: string; dueDate: string; amountCents: number; method: string; description?: string | null; payerClientId?: string | null };
@@ -159,6 +162,7 @@ const blankItem = (patch: Partial<Item> = {}): Item => ({
   clientDirectCents: 0,
   supplierPaidCents: null,
   supplierRefundDueDate: "",
+  supplierParts: [],
   ...(Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as Partial<Item>),
 });
 
@@ -369,6 +373,7 @@ export function SaleForm({
   rules = [],
   excursions = [],
   agencyCards = [],
+  cashAccounts = [],
   fredyCardId,
   balcaoFlowId,
   afterSaveHref,
@@ -383,6 +388,8 @@ export function SaleForm({
   excursions?: Excursion[];
   /** cartões de crédito da agência (para "como o fornecedor é pago") */
   agencyCards?: AgencyCard[];
+  /** contas bancárias/caixa (só nomes), para dizer de onde sai um pagamento à vista ao fornecedor */
+  cashAccounts?: { id: string; name: string }[];
   /** venda feita a partir de um card do Frédy (tela do vendedor): fica ligada ao card */
   fredyCardId?: string | null;
   /** venda lançada dentro de um atendimento da venda rápida: fica ligada a ele */
@@ -554,6 +561,17 @@ export function SaleForm({
     else if (i.commercialModel === "COMISSAO") patch.commercialModel = "INTERMEDIACAO";
     if (pay === "A_VISTA" && !i.supplierPayMethod) patch.supplierPayMethod = "PIX";
     if (pay === "CARTAO_AGENCIA" && !i.supplierCardAccountId) patch.supplierCardAccountId = agencyCards.find((c) => c.ready)?.id ?? "";
+    if (pay === "DIVIDIDO" && !i.supplierParts.length) {
+      // começa com a forma que estava escolhida (valor cheio) + uma segunda forma vazia
+      const total = supplierPayableAmount({ ...i, clientDirectCents: i.mixed ? i.clientDirectCents : 0 });
+      const first: SupplierPart =
+        i.supplierPayment === "CARTAO_AGENCIA"
+          ? { key: newKey(), method: "CARTAO_AGENCIA", amountCents: total, cardAccountId: i.supplierCardAccountId || agencyCards.find((c) => c.ready)?.id || null, cardInstallments: i.supplierCardInstallments, date: i.supplierDueDate || null }
+          : i.supplierPayment === "A_VISTA"
+            ? { key: newKey(), method: "A_VISTA", amountCents: total, payMethod: i.supplierPayMethod || "PIX", date: i.supplierDueDate || null }
+            : { key: newKey(), method: "FATURADO", amountCents: total, installments: 1, date: i.supplierDueDate || null };
+      patch.supplierParts = [first, { key: newKey(), method: first.method === "FATURADO" ? "A_VISTA" : "FATURADO", amountCents: 0, installments: 1, payMethod: "PIX" }];
+    }
     updateItem(i.uid, patch);
   }
 
@@ -661,6 +679,7 @@ export function SaleForm({
           clientDirectCents: isMixed ? i.clientDirectCents : 0,
           supplierPaidCents: i.commercialModel === "COMISSAO" ? null : i.supplierPaidCents,
           supplierRefundDueDate: i.supplierRefundDueDate || null,
+          supplierParts: i.supplierPayment === "DIVIDIDO" && i.commercialModel !== "COMISSAO" ? i.supplierParts : [],
           costCents: i.commercialModel === "COMISSAO" ? 0 : i.costCents,
           supplierCommissionCents: i.commercialModel === "COMISSAO" ? i.supplierCommissionCents : 0,
           cardFeeCents: i.commercialModel === "COMISSAO" ? i.cardFeeCents : 0,
@@ -980,6 +999,18 @@ export function SaleForm({
                         <Input type="date" value={i.supplierDueDate} onChange={(e) => updateItem(i.uid, { supplierDueDate: e.target.value })} />
                       </Field>
                     </div>
+                  )}
+                  {i.supplierPayment === "DIVIDIDO" && (
+                    <SupplierPartsEditor
+                      item={i}
+                      idx={idx}
+                      err={err}
+                      saleDate={g.saleDate}
+                      agencyCards={agencyCards}
+                      cashAccounts={cashAccounts}
+                      expected={supplierPayableAmount({ ...i, clientDirectCents: i.mixed ? i.clientDirectCents : 0 })}
+                      onChange={(supplierParts) => updateItem(i.uid, { supplierParts })}
+                    />
                   )}
                   {i.supplierPayment === "CARTAO_AGENCIA" &&
                     (() => {
@@ -1550,7 +1581,9 @@ export function SaleForm({
           <ul className="mt-3 space-y-1.5 text-[13px] text-slate-600">
             <li>• {payments.length} parcela(s) em contas a receber</li>
             <li>• contas a pagar aos fornecedores</li>
-            {items.some((i) => i.supplierPayment === "CARTAO_AGENCIA") && <li>• compras no cartão da agência já lançadas nas faturas</li>}
+            {items.some((i) => i.supplierPayment === "CARTAO_AGENCIA" || (i.supplierPayment === "DIVIDIDO" && i.supplierParts.some((p) => p.method === "CARTAO_AGENCIA"))) && (
+              <li>• compras no cartão da agência já lançadas nas faturas</li>
+            )}
             {(totals.overSupplierCents > 0 || totals.supplierReceivableCents > 0 || items.some((i) => i.commercialModel === "COMISSAO")) && <li>• comissão, saldo e over a receber dos fornecedores</li>}
             {totals.overClientCents > 0 && <li>• over pago pelo cliente: entra nas parcelas do cliente, não vira a receber do fornecedor</li>}
             <li>• comissão do vendedor{totals.intermediaryCommissionCents > 0 ? " e do intermediário" : ""}</li>
@@ -1588,6 +1621,192 @@ export function SaleForm({
           </Button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Como a agência paga o fornecedor em MAIS DE UMA FORMA (lado interno: não vai para o contrato).
+ * Ex.: R$ 10.000,00 no cartão da agência em 10x + o restante faturado. A soma tem de fechar com o valor pago ao fornecedor.
+ */
+function SupplierPartsEditor({
+  item: i,
+  idx,
+  err,
+  saleDate,
+  agencyCards,
+  cashAccounts,
+  expected,
+  onChange,
+}: {
+  item: Item;
+  idx: number;
+  err: (k: string) => string | undefined;
+  saleDate: string;
+  agencyCards: AgencyCard[];
+  cashAccounts: { id: string; name: string }[];
+  expected: number;
+  onChange: (parts: SupplierPart[]) => void;
+}) {
+  const parts = i.supplierParts;
+  const total = supplierPartsTotal(parts);
+  const gap = expected - total;
+  const set = (k: number, patch: Partial<SupplierPart>) => {
+    let next = parts.map((p, j) => (j === k ? { ...p, ...patch } : p));
+    // com duas formas, mudar o valor da primeira ajusta a segunda (como nas formas do cliente)
+    if (patch.amountCents !== undefined && next.length === 2 && k === 0) next = next.map((p, j) => (j === 1 ? { ...p, amountCents: Math.max(0, expected - (patch.amountCents ?? 0)) } : p));
+    onChange(next);
+  };
+  const add = () =>
+    onChange([...parts, { key: newKey(), method: "A_VISTA", amountCents: Math.max(0, gap), payMethod: "PIX", installments: 1 }]);
+  return (
+    <div className="mt-3 rounded-lg border border-line bg-white p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-medium text-slate-700">
+          Como a agência paga o fornecedor <span className="font-normal text-muted">· interno, não vai para o contrato</span>
+        </span>
+        <span className={cn("text-xs tabular", gap === 0 ? "text-success" : "text-amber-800")}>
+          Somando: {formatBRL(total)} de {formatBRL(expected)}
+          {gap !== 0 && ` · ${gap > 0 ? "faltam" : "sobram"} ${formatBRL(Math.abs(gap))}`}
+        </span>
+      </div>
+      {err(`items.${idx}.supplierParts`) && <p className="mt-1 text-xs text-danger">{err(`items.${idx}.supplierParts`)}</p>}
+      <div className="mt-2 space-y-2">
+        {parts.map((p, k) => {
+          const card = agencyCards.find((c) => c.id === p.cardAccountId);
+          const preview =
+            p.method === "CARTAO_AGENCIA"
+              ? cardPreview(
+                  { ...i, costCents: p.amountCents, supplierCardInstallments: p.cardInstallments ?? 1, supplierCardStartInstallment: p.cardStartInstallment ?? 1, supplierCardFirstBillMonth: p.cardFirstBillMonth ?? "", supplierDueDate: p.date ?? "", cardOld: (p.cardStartInstallment ?? 1) > 1 },
+                  card,
+                  saleDate,
+                )
+              : null;
+          return (
+            <div key={p.key} className="rounded-lg border border-line bg-slate-50/50 p-2.5">
+              <div className="grid items-end gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                <Field label={`Forma ${k + 1}`}>
+                  <Select
+                    value={p.method}
+                    onChange={(e) => {
+                      const method = e.target.value as SupplierPart["method"];
+                      set(k, method === "CARTAO_AGENCIA" ? { method, cardAccountId: p.cardAccountId || agencyCards.find((c) => c.ready)?.id || null, cardInstallments: p.cardInstallments ?? 1 } : method === "A_VISTA" ? { method, payMethod: p.payMethod || "PIX" } : { method, installments: p.installments ?? 1 });
+                    }}
+                  >
+                    {SUPPLIER_PART_METHOD_VALUES.map((v) => (
+                      <option key={v} value={v}>
+                        {SUPPLIER_PART_METHODS[v]}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Valor (R$)">
+                  <MoneyInput value={p.amountCents} onChange={(v) => set(k, { amountCents: v })} />
+                </Field>
+                {p.method === "CARTAO_AGENCIA" && (
+                  <>
+                    <Field label="Qual cartão" error={err(`items.${idx}.supplierParts.${k}.cardAccountId`)}>
+                      <Select value={p.cardAccountId ?? ""} onChange={(e) => set(k, { cardAccountId: e.target.value || null })}>
+                        <option value="">Selecione o cartão…</option>
+                        {agencyCards.map((c) => (
+                          <option key={c.id} value={c.id} disabled={!c.ready}>
+                            {c.name}
+                            {c.ready ? "" : " (falta o dia de fechamento e de vencimento)"}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label="Parcelas na fatura">
+                      <Select value={String(p.cardInstallments ?? 1)} onChange={(e) => set(k, { cardInstallments: Number(e.target.value), cardStartInstallment: 1, cardFirstBillMonth: null })}>
+                        {Array.from({ length: 24 }, (_, n) => n + 1).map((n) => (
+                          <option key={n} value={n}>
+                            {n === 1 ? "1x (à vista)" : `${n}x`}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label="Data da compra no cartão" hint="vazio = data da venda">
+                      <Input type="date" value={p.date ?? ""} onChange={(e) => set(k, { date: e.target.value || null })} />
+                    </Field>
+                    {(p.cardInstallments ?? 1) > 1 && (
+                      <>
+                        <Field label="Em que parcela a compra está" hint="venda antiga: as anteriores já foram pagas">
+                          <Select value={String(p.cardStartInstallment ?? 1)} onChange={(e) => set(k, { cardStartInstallment: Number(e.target.value) })}>
+                            {Array.from({ length: p.cardInstallments ?? 1 }, (_, n) => n + 1).map((n) => (
+                              <option key={n} value={n}>
+                                {n === 1 ? "1ª (compra nova)" : `${n}ª de ${p.cardInstallments}`}
+                              </option>
+                            ))}
+                          </Select>
+                        </Field>
+                        {(p.cardStartInstallment ?? 1) > 1 && (
+                          <Field label="Fatura em que essa parcela cai">
+                            <Input type="month" value={p.cardFirstBillMonth ?? ""} onChange={(e) => set(k, { cardFirstBillMonth: e.target.value || null })} />
+                          </Field>
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
+                {p.method === "A_VISTA" && (
+                  <>
+                    <Field label="Como a agência pagou">
+                      <Select value={p.payMethod ?? "PIX"} onChange={(e) => set(k, { payMethod: e.target.value })}>
+                        {SUPPLIER_CASH_METHODS.map((m) => (
+                          <option key={m} value={m}>
+                            {PAYMENT_METHODS.label(m)}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label="Data do pagamento" hint="vazio = data da venda">
+                      <Input type="date" value={p.date ?? ""} onChange={(e) => set(k, { date: e.target.value || null })} />
+                    </Field>
+                    <Field label="De qual conta sai" hint="o financeiro dá a baixa nela">
+                      <Select value={p.accountId ?? ""} onChange={(e) => set(k, { accountId: e.target.value || null })}>
+                        <option value="">Escolher depois</option>
+                        {cashAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                  </>
+                )}
+                {p.method === "FATURADO" && (
+                  <>
+                    <Field label="Vencimento" hint="vazio = 7 dias antes da viagem">
+                      <Input type="date" value={p.date ?? ""} onChange={(e) => set(k, { date: e.target.value || null })} />
+                    </Field>
+                    <Field label="Em quantas vezes">
+                      <Select value={String(p.installments ?? 1)} onChange={(e) => set(k, { installments: Number(e.target.value) })}>
+                        {Array.from({ length: 24 }, (_, n) => n + 1).map((n) => (
+                          <option key={n} value={n}>
+                            {n === 1 ? "1x" : `${n}x (mensal)`}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                  </>
+                )}
+              </div>
+              <div className="mt-1 flex items-center justify-between gap-2">
+                {preview ? <p className="text-xs text-brand-700">{preview}</p> : <span />}
+                <Button type="button" variant="ghost" size="sm" onClick={() => onChange(parts.filter((_, j) => j !== k))} aria-label={`Remover forma ${k + 1}`}>
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {parts.length < SUPPLIER_PARTS_MAX && (
+        <button type="button" onClick={add} className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-brand-600 hover:text-brand-700">
+          <Plus className="h-3.5 w-3.5" /> Outra forma
+        </button>
+      )}
+      <p className="mt-2 text-xs text-muted">Cada forma vira o seu lançamento: o cartão vai para a fatura certa; à vista e faturado viram contas a pagar.</p>
     </div>
   );
 }

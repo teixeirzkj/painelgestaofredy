@@ -208,6 +208,18 @@ export async function cardOptions(ctx: Ctx) {
 }
 export type AgencyCardOption = Awaited<ReturnType<typeof cardOptions>>[number];
 
+/**
+ * Contas bancárias/caixa ativas (só id e nome) para a venda dizer de qual conta sai um pagamento à vista ao
+ * fornecedor. Sem saldos: não exige acesso ao financeiro.
+ */
+export async function cashAccountOptions(ctx: Ctx) {
+  return prisma.financialAccount.findMany({
+    where: { companyId: ctx.companyId, active: true, type: { not: "CARTAO_CREDITO" } },
+    select: { id: true, name: true },
+    orderBy: { name: "asc" },
+  });
+}
+
 /** Cartões da agência com as faturas em aberto e as próximas. */
 export async function listCards(ctx: Ctx) {
   assertCan(ctx, "finance.view");

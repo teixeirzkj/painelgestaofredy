@@ -13,6 +13,7 @@ import { ContractStatusBadge, EntryStatusBadge, FinancialStatusBadge, SaleStatus
 import { AttachmentsPanel } from "@/components/attachments";
 import { formatBRL, formatPercentBps, sum } from "@/lib/money";
 import { clientPayText, parseClientPays } from "@/lib/client-pay";
+import { parseSupplierParts } from "@/lib/supplier-parts";
 import { formatDate, formatDateTime } from "@/lib/dates";
 import { COMMERCIAL_MODELS, PAYABLE_CATEGORIES, PAYMENT_METHODS, PRODUCT_TYPES, RECEIVABLE_CATEGORIES } from "@/lib/constants";
 import { displayStatus } from "@/lib/finance";
@@ -64,15 +65,19 @@ function supplierPaymentText(i: {
   costCents: number | null;
   overCents: number | null;
   overSource: string;
+  supplierPartsText?: string[];
 }) {
+  // como a agência paga o fornecedor em várias formas (lado interno: não vai para o contrato)
+  const split = i.supplierPayment === "DIVIDIDO" && i.supplierPartsText?.length ? `a agência paga em ${i.supplierPartsText.length} formas (interno): ${i.supplierPartsText.join(" + ")}` : null;
   // MISTO ("os dois"): parte direto ao fornecedor, o resto à agência (que paga o saldo ao fornecedor).
   if (i.commercialModel !== "COMISSAO" && i.clientDirectCents > 0) {
     const how = clientPayText(parseClientPays(i.clientPaymentsJson));
     const agencyPart = Math.max(0, i.priceCents + i.ravCents + i.duCents - i.clientDirectCents);
     const overNote = i.overSource === "CLIENTE" && (i.overCents ?? 0) > 0 ? ` (dos quais ${formatBRL(i.overCents)} são over)` : "";
     const surplus = i.costCents != null ? i.clientDirectCents - i.costCents : null;
-    const balance =
-      surplus != null && surplus >= 0
+    const balance = split
+      ? split
+      : surplus != null && surplus >= 0
         ? `a agência não paga nada ao fornecedor${surplus > 0 ? `; o fornecedor devolve ${formatBRL(surplus)} à agência (comissão/saldo)` : ""}`
         : i.supplierPayment === "CARTAO_AGENCIA"
         ? `a agência paga o saldo no cartão ${i.supplierCardAccount?.name ?? "da agência"}`
@@ -81,6 +86,7 @@ function supplierPaymentText(i: {
           : "a agência paga o saldo ao fornecedor (faturado)";
     return `os dois: cliente paga ${formatBRL(i.clientDirectCents)} direto ao fornecedor${how ? ` · ${how}` : ""} e ${formatBRL(agencyPart)} à agência${overNote}; ${balance}`;
   }
+  if (split) return split;
   switch (i.supplierPayment) {
     case "CLIENTE_DIRETO":
     {
@@ -120,11 +126,16 @@ export default async function SalePage({ params }: { params: Params }) {
   const supplierPayables = (s.payables ?? [])
     .filter((p) => p.origin === "CUSTO_VENDA" && p.status !== "CANCELADO" && !p.invoiceId && p.amountCents - p.settledCents > 0)
     .map((p) => {
-      const itemId = p.sourceKey?.match(/^item:(.+):custo$/)?.[1];
+      const [, itemId, partKey] = p.sourceKey?.match(/^item:([^:]+):custo(?::([^:]+))?/) ?? [];
       const it = s.items.find((i) => i.id === itemId);
+      const part = partKey ? parseSupplierParts(it?.supplierPartsJson).find((x) => x.key === partKey) : null;
       return {
         payableId: p.id,
-        product: it?.description || p.description,
+        // pago em várias formas: a forma vai no nome (ex.: "... · Pix à vista")
+        product: part ? p.description.split(" · ").slice(2).join(" · ") || p.description : it?.description || p.description,
+        split: !!part,
+        defaultAccountId: part?.method === "A_VISTA" ? (part.accountId ?? null) : null,
+        defaultMethod: part?.method === "A_VISTA" ? (part.payMethod ?? null) : part?.method === "FATURADO" ? "BOLETO" : null,
         supplierName: it?.operator?.name ?? it?.supplier?.name ?? "Fornecedor",
         amountCents: p.amountCents,
         settledCents: p.settledCents,
@@ -373,6 +384,59 @@ export default async function SalePage({ params }: { params: Params }) {
                 ))}
               </tbody>
             </Table>
+          </Card>
+
+          <Card>
+            <CardHeader title="Como foi pago" icon={Wallet} description="Dois lados separados: o que o cliente pagou (vai para o contrato e o recibo) e como a agência pagou o fornecedor (interno, não vai para o contrato)." />
+            <div className="grid gap-4 p-5 md:grid-cols-2">
+              <div className="rounded-lg border border-brand-100 bg-brand-25 p-3">
+                <p className="text-xs font-semibold uppercase tracking-wider text-brand-800">Contratual · como o cliente pagou</p>
+                <ul className="mt-2 space-y-1.5 text-[13px] text-slate-700">
+                  {s.plan.length > 0 && (
+                    <li>
+                      À agência: <b className="tabular">{formatBRL(s.flow.paidToAgencyCents)}</b>{" "}
+                      <span className="text-muted">
+                        ({s.plan.length} parcela(s): {[...new Set(s.plan.map((p) => PAYMENT_METHODS.label(p.method)))].join(", ")})
+                      </span>
+                    </li>
+                  )}
+                  {s.items
+                    .filter((i) => i.supplierPayment === "CLIENTE_DIRETO" || (i.commercialModel !== "COMISSAO" && i.clientDirectCents > 0))
+                    .map((i) => {
+                      const how = clientPayText(parseClientPays(i.clientPaymentsJson));
+                      return (
+                        <li key={i.id}>
+                          Direto ao fornecedor {i.supplier?.name ?? ""}: <b className="tabular">{formatBRL(i.supplierPayment === "CLIENTE_DIRETO" ? i.priceCents : i.clientDirectCents)}</b>
+                          {how && <span className="text-muted"> · {how}</span>}
+                        </li>
+                      );
+                    })}
+                  {s.plan.length === 0 && s.flow.paidDirectToSupplierCents === 0 && <li className="text-muted">Sem pagamentos informados.</li>}
+                </ul>
+              </div>
+              {s.permissions.showMargin && (
+                <div className="rounded-lg border border-line bg-slate-50 p-3">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-600">Interno · como a agência pagou o fornecedor</p>
+                  <ul className="mt-2 space-y-1.5 text-[13px] text-slate-700">
+                    {s.items.map((i) => (
+                      <li key={i.id}>
+                        <span className="font-medium">{i.supplier?.name ?? PRODUCT_TYPES.label(i.productType)}</span>:{" "}
+                        {i.commercialModel === "COMISSAO" || !i.agencyPaysSupplierCents ? (
+                          <span className="text-muted">a agência não paga nada a este fornecedor</span>
+                        ) : i.supplierPayment === "DIVIDIDO" && i.supplierPartsText.length ? (
+                          i.supplierPartsText.join(" + ")
+                        ) : (
+                          <>
+                            {supplierPaymentText({ ...i, clientDirectCents: 0 })} — <b className="tabular">{formatBRL(i.agencyPaysSupplierCents)}</b>
+                          </>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-2 text-[11px] text-muted">Não aparece no contrato nem no recibo do cliente.</p>
+                </div>
+              )}
+            </div>
           </Card>
 
           <Card>

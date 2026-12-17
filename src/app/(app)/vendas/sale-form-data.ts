@@ -6,10 +6,11 @@ import { clientScope, supplierOptions } from "@/server/services/registry";
 import { sellerOptions } from "@/server/services/settings";
 import { activeRules } from "@/server/services/catalog";
 import { excursionOptions } from "@/server/services/excursions";
-import { cardOptions } from "@/server/services/cards";
+import { cardOptions, cashAccountOptions } from "@/server/services/cards";
 import type { CommercialModel, OverSource, SupplierPayment } from "@/lib/constants";
 import { clientDocHint, type IdentityInput } from "@/lib/client-identity";
 import { parseClientPays } from "@/lib/client-pay";
+import { parseSupplierParts } from "@/lib/supplier-parts";
 import type { SaleFormInitial } from "./sale-form";
 
 /** Só o que a tela da venda precisa; passaporte e RNE vão mascarados (docHint). */
@@ -18,8 +19,8 @@ function clientRef(c: IdentityInput & { id: string; name: string; whatsapp: stri
 }
 
 async function common(ctx: Ctx) {
-  const [suppliers, sellers, rules, excursions, agencyCards] = await Promise.all([supplierOptions(ctx), sellerOptions(ctx), activeRules(ctx), excursionOptions(ctx), cardOptions(ctx)]);
-  return { suppliers, sellers, rules, excursions, agencyCards, canPickSeller: can(ctx, "sales.edit_all"), showMargin: can(ctx, "sales.view_margin") };
+  const [suppliers, sellers, rules, excursions, agencyCards, cashAccounts] = await Promise.all([supplierOptions(ctx), sellerOptions(ctx), activeRules(ctx), excursionOptions(ctx), cardOptions(ctx), cashAccountOptions(ctx)]);
+  return { suppliers, sellers, rules, excursions, agencyCards, cashAccounts, canPickSeller: can(ctx, "sales.edit_all"), showMargin: can(ctx, "sales.view_margin") };
 }
 
 /** Dados do formulário para uma venda nova, com pré-preenchimento opcional (ex.: card do Frédy). */
@@ -113,6 +114,7 @@ export async function editSaleFormData(ctx: Ctx, id: string) {
       clientDirectCents: i.clientDirectCents,
       supplierPaidCents: i.supplierPaidCents,
       supplierRefundDueDate: i.supplierRefundDueDate ?? "",
+      supplierParts: parseSupplierParts(i.supplierPartsJson),
     })),
     payments: sale.plan,
     passengers: sale.passengers.map((p) => ({

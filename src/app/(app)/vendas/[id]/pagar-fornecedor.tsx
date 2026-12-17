@@ -16,6 +16,11 @@ type PayItem = {
   amountCents: number;
   settledCents: number;
   saldoCents: number;
+  /** conta de uma forma do pagamento dividido (só quitar ou sinal; o valor da forma muda em Editar venda) */
+  split?: boolean;
+  /** conta e forma já informadas na venda (à vista: de qual conta sai) */
+  defaultAccountId?: string | null;
+  defaultMethod?: string | null;
 };
 
 /** "Pagar fornecedor": baixa por produto, com sinal / valor final (bonificação) / pagamento a mais (a receber). */
@@ -49,6 +54,8 @@ export function PaySupplierButton({ saleId, today, accounts, items }: { saleId: 
     const it = items.find((i) => i.payableId === id);
     setPayableId(id);
     setAmountCents(it?.saldoCents ?? 0);
+    if (it?.defaultAccountId && accounts.some((a) => a.id === it.defaultAccountId)) setAccountId(it.defaultAccountId);
+    if (it?.defaultMethod) setMethod(it.defaultMethod);
     setPartial("SINAL");
     setRefundDueDate("");
     setErr(null);
@@ -60,6 +67,8 @@ export function PaySupplierButton({ saleId, today, accounts, items }: { saleId: 
     if (amountCents <= 0) return setErr("Informe o valor pago.");
     if (!accountId) return setErr("Escolha a conta de onde o dinheiro sai.");
     if (outcome === "FINAL" && amountCents >= saldo) return setErr("Para encerrar com valor final, pague menos que o saldo.");
+    if (current.split && (outcome === "FINAL" || outcome === "A_MAIS"))
+      return setErr("Esta conta é uma das formas de um pagamento dividido: aqui dá para quitar ou pagar um sinal. Para mudar o valor da forma, use Editar venda.");
     const r = await run(
       () =>
         paySupplierAction(saleId, {
@@ -161,6 +170,10 @@ export function PaySupplierButton({ saleId, today, accounts, items }: { saleId: 
             )}
           </div>
 
+          <p className="text-xs text-muted">
+            Pagou esta conta de duas formas (ex.: parte no cartão, parte no Pix)? Registre a primeira como <b>sinal</b> e depois quite o resto escolhendo a outra conta.
+          </p>
+
           {amountCents < saldo && (
             <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
               <p className="font-medium text-amber-900">Você está pagando menos que o saldo. O que fazer com o resto ({formatBRL(bonus)})?</p>
@@ -170,8 +183,8 @@ export function PaySupplierButton({ saleId, today, accounts, items }: { saleId: 
                   <b>É um sinal.</b> O restante continua em aberto como conta a pagar.
                 </span>
               </label>
-              <label className="flex items-start gap-2">
-                <input type="radio" name="partial" className="mt-1" checked={partial === "FINAL"} onChange={() => setPartial("FINAL")} />
+              <label className={`flex items-start gap-2 ${current?.split ? "opacity-50" : ""}`}>
+                <input type="radio" name="partial" className="mt-1" disabled={current?.split} checked={partial === "FINAL"} onChange={() => setPartial("FINAL")} />
                 <span>
                   <b>Foi o valor final.</b> A diferença de {formatBRL(bonus)} vira <b>bonificação do fornecedor</b> (entra no lucro).
                 </span>

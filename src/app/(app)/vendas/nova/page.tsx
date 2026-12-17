@@ -9,7 +9,7 @@ import { str, type SearchParams } from "@/lib/params";
 import { clientScope } from "@/server/services/registry";
 import { activeRules } from "@/server/services/catalog";
 import { excursionOptions } from "@/server/services/excursions";
-import { cardOptions } from "@/server/services/cards";
+import { cardOptions, cashAccountOptions } from "@/server/services/cards";
 
 export const metadata = { title: "Nova venda" };
 
@@ -19,7 +19,7 @@ export default async function NewSalePage({ searchParams }: { searchParams: Sear
   const tripParam = str(sp, "viagem");
   const trip = tripParam ? await prisma.trip.findFirst({ where: { id: tripParam, companyId: ctx.companyId }, select: { id: true, clientId: true, destination: true } }) : null;
   const clientId = trip?.clientId ?? str(sp, "cliente");
-  const [suppliers, sellers, me, client, rules, excursions, agencyCards] = await Promise.all([
+  const [suppliers, sellers, me, client, rules, excursions, agencyCards, cashAccounts] = await Promise.all([
     supplierOptions(ctx),
     sellerOptions(ctx),
     prisma.user.findUniqueOrThrow({ where: { id: ctx.userId }, select: { commissionRateBps: true } }),
@@ -27,6 +27,7 @@ export default async function NewSalePage({ searchParams }: { searchParams: Sear
     activeRules(ctx),
     excursionOptions(ctx),
     cardOptions(ctx),
+    cashAccountOptions(ctx),
   ]);
   const exc = excursions.find((e) => e.id === str(sp, "excursao"));
   const t = today(ctx);
@@ -41,6 +42,7 @@ export default async function NewSalePage({ searchParams }: { searchParams: Sear
         rules={rules}
         excursions={excursions}
         agencyCards={agencyCards}
+        cashAccounts={cashAccounts}
         initial={{
           saleDate: t,
           client,

@@ -25,6 +25,7 @@ import { assertPayableCategory, categoryMap } from "./admin";
 import { textContains, entryDelegate } from "./query";
 import { applyCardCharge, reverseCardCharge, getCardBillsFor, CARD_BILL_CATEGORY } from "./cards";
 import { cardBillScheduleFrom } from "@/lib/card-bills";
+import { parseSupplierParts } from "@/lib/supplier-parts";
 import { ATTACHMENT_KINDS, CLIENT_DOC_KINDS, PAYABLE_CATEGORIES, PAYMENT_METHODS, RECEIVABLE_CATEGORIES } from "@/lib/constants";
 import { clientScope } from "./registry";
 import { normalizeDocCode } from "@/lib/client-identity";
@@ -514,8 +515,18 @@ export async function reverseSettlement(ctx: Ctx, settlementId: string, reason: 
     const saleCancelled = await closeEntryOfCancelledSale(tx, ctx, kind, entryId);
     // Compra no cartão lançada pela venda e estornada à mão: o produto passa a "a agência paga depois",
     // para a próxima edição da venda não lançar a compra no cartão de novo (em venda cancelada não há edição).
-    const itemId = s.autoKey?.startsWith("venda-cartao:") ? s.autoKey.slice("venda-cartao:".length) : null;
-    if (itemId && !saleCancelled) {
+    const [itemId, partKey] = s.autoKey?.startsWith("venda-cartao:") ? s.autoKey.slice("venda-cartao:".length).split(":") : [];
+    if (itemId && partKey && !saleCancelled) {
+      // pago em várias formas: só a forma "cartão" estornada passa a "faturado" (as outras ficam como estão)
+      const item = await tx.saleItem.findFirst({ where: { id: itemId, companyId: ctx.companyId, supplierPayment: "DIVIDIDO" }, select: { supplierPartsJson: true } });
+      const parts = item ? parseSupplierParts(item.supplierPartsJson) : [];
+      if (parts.some((p) => p.key === partKey && p.method === "CARTAO_AGENCIA")) {
+        const next = parts.map((p) => (p.key === partKey ? { key: p.key, method: "FATURADO" as const, amountCents: p.amountCents, date: p.date ?? null, installments: 1 } : p));
+        await tx.saleItem.update({ where: { id: itemId }, data: { supplierPartsJson: JSON.stringify(next) } });
+        if (s.payableId) await tx.payable.update({ where: { id: s.payableId }, data: { method: "BOLETO" } });
+        await audit(tx, ctx, "venda.fornecedor_cartao_estornado", "SaleItem", itemId, { settlementId: s.id, forma: partKey, reason });
+      }
+    } else if (itemId && !saleCancelled) {
       const changed = await tx.saleItem.updateMany({ where: { id: itemId, companyId: ctx.companyId, supplierPayment: "CARTAO_AGENCIA" }, data: { supplierPayment: "FATURADO" } });
       if (changed.count && s.payableId) await tx.payable.update({ where: { id: s.payableId }, data: { method: "BOLETO" } });
       if (changed.count) await audit(tx, ctx, "venda.fornecedor_cartao_estornado", "SaleItem", itemId, { settlementId: s.id, reason });

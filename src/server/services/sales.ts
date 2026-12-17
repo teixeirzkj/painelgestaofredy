@@ -4,7 +4,7 @@ import { AppError } from "../errors";
 import { audit } from "../audit";
 import { saleInputSchema, refundSchema, paySupplierSchema, type SaleParsed } from "./schemas";
 import { agencyPayableToSupplier, calculateSale, itemClientDirect, itemOverFromClient, itemOverFromSupplier, entryStatus, settlementPrincipal, supplierPayableAmount, supplierPayableMethod, supplierReceivableCents, supplierRemittance, validateSaleFinancials, type SellerCommissionRule } from "@/lib/finance";
-import { PRODUCT_TYPES, REFUND_KINDS, type CommercialModel } from "@/lib/constants";
+import { PAYMENT_METHODS, PRODUCT_TYPES, REFUND_KINDS, type CommercialModel } from "@/lib/constants";
 import { addDays, addMonths, startOfMonth } from "@/lib/dates";
 import { applyBps, sum } from "@/lib/money";
 import { pickCardFee } from "./admin";
@@ -15,6 +15,7 @@ import { textContains, entryDelegate } from "./query";
 import { clientScope } from "./registry";
 import { settleEntryTx, reverseSettlementTx } from "./finance";
 import { findPaidCardBill, getCardBillsFor, paidBillBlockingReversal, planCardCharge } from "./cards";
+import { parseSupplierParts, supplierPartPayables, supplierPartText, type SupplierPart } from "@/lib/supplier-parts";
 
 export type PlanItem = { key: string; dueDate: string; amountCents: number; method: string; description: string | null; payerClientId?: string | null };
 
@@ -79,21 +80,28 @@ async function getEditableSale(tx: Tx, ctx: Ctx, id: string) {
  */
 async function validateAgencyCards(tx: Tx, ctx: Ctx, input: SaleParsed, confirming: boolean, keptCardIds: Set<string>) {
   const issues: { field: string; message: string }[] = [];
-  const cardIdx = input.items.map((i, idx) => ({ i, idx })).filter(({ i }) => i.supplierPayment === "CARTAO_AGENCIA");
-  if (!cardIdx.length) return;
-  const ids = [...new Set(cardIdx.map(({ i }) => i.supplierCardAccountId).filter(Boolean))] as string[];
+  // usos do cartão: o produto inteiro (forma única) ou cada forma "cartão da agência" de um produto pago em várias formas
+  const uses: { field: string; accountId: string | null; idx: number; needCost: boolean }[] = [];
+  input.items.forEach((i, idx) => {
+    if (i.supplierPayment === "CARTAO_AGENCIA") uses.push({ field: `items.${idx}.supplierCardAccountId`, accountId: i.supplierCardAccountId, idx, needCost: true });
+    if (i.supplierPayment === "DIVIDIDO")
+      i.supplierParts.forEach((p, k) => {
+        if (p.method === "CARTAO_AGENCIA") uses.push({ field: `items.${idx}.supplierParts.${k}.cardAccountId`, accountId: p.cardAccountId ?? null, idx, needCost: false });
+      });
+  });
+  if (!uses.length) return;
+  const ids = [...new Set(uses.map((u) => u.accountId).filter(Boolean))] as string[];
   const cards = ids.length ? await tx.financialAccount.findMany({ where: { id: { in: ids }, companyId: ctx.companyId, type: "CARTAO_CREDITO" } }) : [];
   // cartão desativado depois da venda continua valendo nos produtos que já estavam nele
   const byId = new Map(cards.filter((c) => c.active || keptCardIds.has(c.id)).map((c) => [c.id, c]));
-  for (const { i, idx } of cardIdx) {
-    const field = `items.${idx}.supplierCardAccountId`;
-    if (i.supplierCardAccountId) {
-      const card = byId.get(i.supplierCardAccountId);
-      if (!card) issues.push({ field, message: "Escolha um cartão da agência ativo." });
+  for (const u of uses) {
+    if (u.accountId) {
+      const card = byId.get(u.accountId);
+      if (!card) issues.push({ field: u.field, message: "Escolha um cartão da agência ativo." });
       else if (confirming && (!card.closingDay || !card.dueDay))
-        issues.push({ field, message: `Informe o dia de fechamento e o dia de vencimento do cartão "${card.name}" em Financeiro › Contas e saldos.` });
-    } else if (confirming) issues.push({ field, message: "Escolha qual cartão da agência foi usado." });
-    if (confirming && i.costCents <= 0) issues.push({ field: `items.${idx}.costCents`, message: "Informe o custo do fornecedor para lançar no cartão." });
+        issues.push({ field: u.field, message: `Informe o dia de fechamento e o dia de vencimento do cartão "${card.name}" em Financeiro › Contas e saldos.` });
+    } else if (confirming) issues.push({ field: u.field, message: "Escolha qual cartão da agência foi usado." });
+    if (confirming && u.needCost && input.items[u.idx].costCents <= 0) issues.push({ field: `items.${u.idx}.costCents`, message: "Informe o custo do fornecedor para lançar no cartão." });
   }
   if (issues.length) throw new AppError(issues.some((x) => x.message.startsWith("Escolha um")) ? "Cartão da agência inválido." : issues[0].message, "VALIDATION", issues);
 }
@@ -159,6 +167,7 @@ function supplierPaymentData(i: SaleParsed["items"][number]) {
     supplierPaidCents: i.supplierPaidCents,
     supplierRefundDueDate: i.supplierRefundDueDate,
     overSource: i.overSource,
+    supplierPartsJson: JSON.stringify(i.supplierParts ?? []),
   };
 }
 
@@ -394,21 +403,71 @@ export async function syncConfirmedSale(tx: Tx, ctx: Ctx, saleId: string, opts?:
   // 2) Contas a pagar a fornecedores (custos dos itens em que a agência paga o fornecedor)
   // 2a) Compras no cartão da agência lançadas pela venda: refaz as que mudaram ANTES de mexer nas contas,
   //     senão a regra "valor menor que o já baixado" travaria a edição.
-  // Fornecedor pago no cartão da agência: o cartão recebe só o que a agência ainda repassa (no misto, já sem o que o cliente pagou direto).
-  const cardItems = new Map(
-    sale.items
-      .filter((i) => i.commercialModel !== "COMISSAO" && i.supplierPayment === "CARTAO_AGENCIA" && supplierPayableAmount(finItem(i)) > 0 && i.supplierCardAccountId)
-      .map((i) => [i.id, { ...i, costCents: supplierPayableAmount(finItem(i)) }]),
+  // Forma única: uma conta por produto (`item:{id}:custo`), como sempre. Em várias formas (DIVIDIDO): uma conta por
+  // forma (`item:{id}:custo:{forma}`, ou `...:{forma}:{n}` no faturado parcelado) e uma compra no cartão por forma
+  // "cartão" (autoKey `venda-cartao:{id}:{forma}`). No misto, tudo isso é só o que a agência ainda repassa.
+  const defaultSupplierDue = sale.tripStart && sale.tripStart > sale.saleDate ? addDays(sale.tripStart, -7) : addDays(sale.saleDate, 7);
+  const faturadoDue = defaultSupplierDue < sale.saleDate ? sale.saleDate : defaultSupplierDue;
+  type CostLine = { item: (typeof sale.items)[number]; key: string; amountCents: number; dueDate: string; method: string | null; part: string | null; installmentNumber: number | null; installmentCount: number | null };
+  const costLines: CostLine[] = [];
+  const cardItems = new Map<string, CardItem>();
+  const itemParts = new Map(sale.items.map((i) => [i.id, i.supplierPayment === "DIVIDIDO" ? parseSupplierParts(i.supplierPartsJson) : []]));
+  const partCardIds = [...new Set([...itemParts.values()].flat().map((p) => p.cardAccountId).filter(Boolean))] as string[];
+  const partCards = new Map(
+    (partCardIds.length ? await tx.financialAccount.findMany({ where: { id: { in: partCardIds }, companyId: ctx.companyId }, select: { id: true, name: true } }) : []).map((c) => [c.id, c.name]),
   );
+  const partShort = (p: SupplierPart, n: number | null, of: number | null) =>
+    p.method === "CARTAO_AGENCIA"
+      ? `cartão ${partCards.get(p.cardAccountId ?? "") ?? "da agência"}`
+      : p.method === "A_VISTA"
+        ? `${PAYMENT_METHODS.label(p.payMethod ?? "PIX")} à vista`
+        : `boleto${n && of ? ` ${n}/${of}` : ""}`;
+  for (const item of sale.items) {
+    if (item.commercialModel === "COMISSAO") continue;
+    const total = supplierPayableAmount(finItem(item));
+    if (total <= 0) continue;
+    const parts = itemParts.get(item.id) ?? [];
+    if (!parts.length) {
+      const paidNow = item.supplierPayment === "CARTAO_AGENCIA" || item.supplierPayment === "A_VISTA";
+      costLines.push({
+        item,
+        key: `item:${item.id}:custo`,
+        amountCents: total,
+        // no cartão é a data da compra e à vista a do pagamento: sem data, usa a da venda
+        dueDate: item.supplierDueDate ?? (paidNow ? sale.saleDate : faturadoDue),
+        method: supplierPayableMethod(item),
+        part: null,
+        installmentNumber: null,
+        installmentCount: null,
+      });
+      // Fornecedor pago no cartão da agência: o cartão recebe só o que a agência ainda repassa (no misto, já sem o que o cliente pagou direto).
+      if (item.supplierPayment === "CARTAO_AGENCIA" && item.supplierCardAccountId) cardItems.set(item.id, { ...item, costCents: total, payableKey: `item:${item.id}:custo`, partKey: null });
+      continue;
+    }
+    for (const p of parts) {
+      for (const l of supplierPartPayables(p, { saleDate: sale.saleDate, faturadoDue }))
+        costLines.push({ item, key: `item:${item.id}:custo:${l.suffix}`, amountCents: l.amountCents, dueDate: l.dueDate, method: l.method, part: partShort(p, l.installmentNumber, l.installmentCount), installmentNumber: l.installmentNumber, installmentCount: l.installmentCount });
+      if (p.method === "CARTAO_AGENCIA" && p.cardAccountId)
+        cardItems.set(`${item.id}:${p.key}`, {
+          id: item.id,
+          productType: item.productType,
+          description: item.description,
+          costCents: p.amountCents,
+          supplierDueDate: p.date ?? null,
+          supplierCardAccountId: p.cardAccountId,
+          supplierCardInstallments: p.cardInstallments ?? 1,
+          supplierCardStartInstallment: p.cardStartInstallment ?? 1,
+          supplierCardFirstBillMonth: p.cardFirstBillMonth ?? null,
+          payableKey: `item:${item.id}:custo:${p.key}`,
+          partKey: p.key,
+        });
+    }
+  }
   await reconcileCardPurchases(tx, ctx, sale, cardItems);
   const existingPay = await tx.payable.findMany({ where: { companyId: ctx.companyId, saleId, origin: "CUSTO_VENDA" } });
-  const defaultSupplierDue = sale.tripStart && sale.tripStart > sale.saleDate ? addDays(sale.tripStart, -7) : addDays(sale.saleDate, 7);
-  // No misto, a conta a pagar é só o saldo (custo − o que o cliente pagou direto ao fornecedor); se o cliente cobriu tudo, não há conta a pagar.
-  const costItems = sale.items.filter((i) => i.commercialModel !== "COMISSAO" && supplierPayableAmount(finItem(i)) > 0);
-  for (const item of costItems) {
-    const key = `item:${item.id}:custo`;
-    const paidNow = item.supplierPayment === "CARTAO_AGENCIA" || item.supplierPayment === "A_VISTA";
-    const existing = existingPay.find((p) => p.sourceKey === key);
+  for (const line of costLines) {
+    const { item } = line;
+    const existing = existingPay.find((p) => p.sourceKey === line.key);
     // A forma prevista só é gravada quando a conta nasce (ou renasce) ou quando a forma de pagar o fornecedor
     // mudou na venda; fora disso, vale o que o financeiro ajustou na conta.
     const setMethod = !existing || existing.status === "CANCELADO" || !!opts?.supplierPaymentChanged?.has(item.id);
@@ -416,22 +475,22 @@ export async function syncConfirmedSale(tx: Tx, ctx: Ctx, saleId: string, opts?:
       tx,
       "payable",
       ctx,
-      existingPay.filter((p) => p.sourceKey === key),
+      existingPay.filter((p) => p.sourceKey === line.key),
       [
         {
-          sourceKey: key,
-          amountCents: supplierPayableAmount(finItem(item)),
-          // no cartão é a data da compra e à vista a do pagamento: sem data, usa a da venda
-          dueDate: item.supplierDueDate ?? (paidNow || defaultSupplierDue < sale.saleDate ? sale.saleDate : defaultSupplierDue),
+          sourceKey: line.key,
+          amountCents: line.amountCents,
+          dueDate: line.dueDate,
           // a descrição do produto pode ser o pacote inteiro: na conta a pagar vai só o começo
-          description: `${sale.code} · ${(item.operator ?? item.supplier)?.name ?? "Fornecedor"} · ${shortText(item.description, 120) || item.productType}`,
-          ...(setMethod ? { method: supplierPayableMethod(item) } : {}),
+          description: `${sale.code} · ${(item.operator ?? item.supplier)?.name ?? "Fornecedor"} · ${shortText(item.description, line.part ? 80 : 120) || item.productType}${line.part ? ` · ${line.part}` : ""}`,
+          ...(line.installmentCount ? { installmentNumber: line.installmentNumber, installmentCount: line.installmentCount } : {}),
+          ...(setMethod ? { method: line.method } : {}),
         },
       ],
       { origin: "CUSTO_VENDA", saleId, saleItemId: item.id, supplierId: item.operatorId ?? item.supplierId, category: "FORNECEDORES" },
     );
   }
-  const keptCostKeys = new Set(costItems.map((i) => `item:${i.id}:custo`));
+  const keptCostKeys = new Set(costLines.map((l) => l.key));
   await syncEntries(tx, "payable", ctx, existingPay.filter((p) => !keptCostKeys.has(p.sourceKey ?? "")), [], {});
   // 2b) Fornecedor pago com o cartão da agência: a conta já nasce paga e o valor vai para as faturas.
   const warnings = await chargeCardPurchases(tx, ctx, sale, cardItems);
@@ -587,6 +646,10 @@ type CardItem = {
   supplierCardInstallments: number;
   supplierCardStartInstallment: number;
   supplierCardFirstBillMonth: string | null;
+  /** conta a pagar que a compra quita (`item:{id}:custo` ou `item:{id}:custo:{forma}`) */
+  payableKey: string;
+  /** forma do pagamento dividido (null = forma única) */
+  partKey: string | null;
 };
 export const CARD_AUTO_PREFIX = "venda-cartao:";
 const itemLabel = (i: { description: string | null; productType: string }) => shortText(i.description, 80) || PRODUCT_TYPES.label(i.productType);
@@ -636,10 +699,10 @@ async function reconcileCardPurchases(tx: Tx, ctx: Ctx, sale: SaleForCard, cardI
  */
 async function chargeCardPurchases(tx: Tx, ctx: Ctx, sale: SaleForCard, cardItems: Map<string, CardItem>) {
   const warnings: string[] = [];
-  for (const item of cardItems.values()) {
-    const p = await tx.payable.findUnique({ where: { companyId_sourceKey: { companyId: ctx.companyId, sourceKey: `item:${item.id}:custo` } } });
+  for (const [mapKey, item] of cardItems.entries()) {
+    const p = await tx.payable.findUnique({ where: { companyId_sourceKey: { companyId: ctx.companyId, sourceKey: item.payableKey } } });
     if (!p || p.status === "CANCELADO") continue;
-    const autoKey = `${CARD_AUTO_PREFIX}${item.id}`;
+    const autoKey = `${CARD_AUTO_PREFIX}${mapKey}`;
     if (await tx.settlement.findFirst({ where: { payableId: p.id, autoKey, reversedAt: null } })) continue;
     const balance = p.amountCents - p.settledCents;
     if (balance <= 0) continue;
@@ -683,9 +746,15 @@ async function chargeCardPurchases(tx: Tx, ctx: Ctx, sale: SaleForCard, cardItem
     );
     // Sem data informada, a compra foi lançada com a data da venda: grava essa data no produto, para que
     // corrigir depois só a data da venda não refaça a compra em outra fatura (nem trave a edição por fatura paga).
-    if (!item.supplierDueDate) await tx.saleItem.update({ where: { id: item.id }, data: { supplierDueDate: date } });
+    if (!item.supplierDueDate && !item.partKey) await tx.saleItem.update({ where: { id: item.id }, data: { supplierDueDate: date } });
+    if (!item.supplierDueDate && item.partKey) {
+      const row = await tx.saleItem.findUniqueOrThrow({ where: { id: item.id }, select: { supplierPartsJson: true } });
+      const parts = parseSupplierParts(row.supplierPartsJson).map((x) => (x.key === item.partKey ? { ...x, date } : x));
+      await tx.saleItem.update({ where: { id: item.id }, data: { supplierPartsJson: JSON.stringify(parts) } });
+    }
     await audit(tx, ctx, "venda.fornecedor_pago_cartao", "Sale", sale.id, {
       saleItemId: item.id,
+      forma: item.partKey,
       settlementId: r.settlementId,
       accountId: account.id,
       amountCents: balance,
@@ -804,7 +873,7 @@ export async function updateSale(ctx: Ctx, id: string, raw: unknown) {
       input.payments = reconcileEditPlan(input.payments, existingRec, target, input.saleDate);
     }
     const totals = computeTotals({ ...input, confirm: willBeConfirmed });
-    const keptCardIds = new Set(sale.items.map((i) => i.supplierCardAccountId).filter(Boolean) as string[]);
+    const keptCardIds = new Set(sale.items.flatMap((i) => [i.supplierCardAccountId, ...parseSupplierParts(i.supplierPartsJson).map((p) => p.cardAccountId)]).filter(Boolean) as string[]);
     const { client, sellerId } = await validateRefs(tx, ctx, { ...input, sellerId: input.sellerId ?? sale.sellerId }, id, willBeConfirmed, keptCardIds);
 
     // Itens: atualiza os que mantêm id, cria novos e remove os excluídos.
@@ -819,7 +888,8 @@ export async function updateSale(ctx: Ctx, id: string, raw: unknown) {
             !!old &&
             (old.supplierPayment !== i.supplierPayment ||
               (old.supplierPayMethod ?? null) !== (i.supplierPayMethod ?? null) ||
-              (old.supplierCardAccountId ?? null) !== (i.supplierCardAccountId ?? null))
+              (old.supplierCardAccountId ?? null) !== (i.supplierCardAccountId ?? null) ||
+              (old.supplierPartsJson || "[]") !== JSON.stringify(i.supplierParts ?? []))
           );
         })
         .map((i) => i.id!),
@@ -961,7 +1031,7 @@ export async function duplicateSale(ctx: Ctx, id: string) {
   if (!sale) throw new AppError("Venda não encontrada.", "NOT_FOUND");
   const plan = JSON.parse(sale.paymentPlanJson) as PlanItem[];
   // Cartão desativado depois da venda: a cópia nasce sem cartão (o rascunho aceita) e o usuário escolhe outro ao confirmar.
-  const cardIds = [...new Set(sale.items.map((i) => i.supplierCardAccountId).filter(Boolean))] as string[];
+  const cardIds = [...new Set(sale.items.flatMap((i) => [i.supplierCardAccountId, ...parseSupplierParts(i.supplierPartsJson).map((p) => p.cardAccountId)]).filter(Boolean))] as string[];
   const activeCards = new Set(
     cardIds.length
       ? (await prisma.financialAccount.findMany({ where: { id: { in: cardIds }, companyId: ctx.companyId, type: "CARTAO_CREDITO", active: true }, select: { id: true } })).map((c) => c.id)
@@ -1006,6 +1076,7 @@ export async function duplicateSale(ctx: Ctx, id: string) {
       supplierCardAccountId: i.supplierCardAccountId && activeCards.has(i.supplierCardAccountId) ? i.supplierCardAccountId : null,
       supplierCardInstallments: i.supplierCardInstallments,
       clientDirectCents: i.clientDirectCents,
+      supplierParts: parseSupplierParts(i.supplierPartsJson).map((p) => ({ ...p, date: null, cardAccountId: p.cardAccountId && activeCards.has(p.cardAccountId) ? p.cardAccountId : null, cardStartInstallment: 1, cardFirstBillMonth: null })),
     })),
     payments: plan.map((p) => ({ ...p, key: newKey(), dueDate: today(ctx) })),
     passengers: [],
@@ -1221,8 +1292,13 @@ export async function paySupplier(ctx: Ctx, saleId: string, raw: unknown) {
     if (!pay) throw new AppError("Conta do fornecedor não encontrada nesta venda.", "NOT_FOUND");
     if (pay.status === "CANCELADO") throw new AppError("Esta conta do fornecedor foi cancelada.");
     if (pay.invoiceId) throw new AppError("Esta conta está consolidada em uma fatura de fornecedor. Registre o pagamento pela fatura.");
-    const itemId = pay.sourceKey?.match(/^item:(.+):custo$/)?.[1];
+    const [, itemId, partKey] = pay.sourceKey?.match(/^item:([^:]+):custo(?::(.+))?$/) ?? [];
     if (!itemId) throw new AppError("Conta do fornecedor inválida.");
+    // pago em várias formas: o "valor pago" é a soma das formas; para mudar o valor de uma forma, edita-se a venda
+    if (partKey && (d.outcome === "FINAL" || d.outcome === "A_MAIS"))
+      throw new AppError(
+        "Este produto paga o fornecedor em mais de uma forma. Aqui dá para quitar ou pagar um sinal; para encerrar com outro valor, ajuste o valor da forma em Editar venda.",
+      );
     const item = await tx.saleItem.findFirst({ where: { id: itemId, saleId } });
     if (!item) throw new AppError("Produto da venda não encontrado.");
     const previsto = agencyPayableToSupplier(finItem(item));
@@ -1299,25 +1375,36 @@ export async function getSale(ctx: Ctx, id: string) {
   const showMargin = can(ctx, "sales.view_margin");
   const canFinance = can(ctx, "finance.view");
   // Compras no cartão da agência lançadas pela venda: em quais faturas caíram
-  const cardAutos = await prisma.settlement.findMany({
-    where: { companyId: ctx.companyId, reversedAt: null, autoKey: { in: sale.items.map((i) => `${CARD_AUTO_PREFIX}${i.id}`) } },
-    select: { id: true, autoKey: true, cardBillsJson: true },
-  });
+  // compras lançadas pela venda: forma única (venda-cartao:{item}) ou uma por forma (venda-cartao:{item}:{forma})
+  const autoKeyWhere = sale.items.flatMap((i) => [{ autoKey: `${CARD_AUTO_PREFIX}${i.id}` }, { autoKey: { startsWith: `${CARD_AUTO_PREFIX}${i.id}:` } }]);
+  const itemOfAuto = (k: string) => k.slice(CARD_AUTO_PREFIX.length).split(":")[0];
+  const cardAutos = autoKeyWhere.length
+    ? await prisma.settlement.findMany({ where: { companyId: ctx.companyId, reversedAt: null, OR: autoKeyWhere }, select: { id: true, autoKey: true, cardBillsJson: true } })
+    : [];
   const cardBills = await getCardBillsFor(prisma as unknown as Tx, ctx.companyId, cardAutos);
   // só o mês da fatura ("dez/2026"): o nome do cartão já aparece em "Fornecedor: pago no cartão ..."
-  const cardByItem = new Map(cardAutos.map((c) => [c.autoKey!.slice(CARD_AUTO_PREFIX.length), (cardBills[c.id] ?? []).map((b) => b.description.split(" · ").pop() ?? b.description)]));
+  const cardByItem = new Map<string, string[]>();
+  for (const c of cardAutos) {
+    const months = (cardBills[c.id] ?? []).map((b) => b.description.split(" · ").pop() ?? b.description);
+    const k = itemOfAuto(c.autoKey!);
+    cardByItem.set(k, [...new Set([...(cardByItem.get(k) ?? []), ...months])]);
+  }
   // venda cancelada: compras tiradas do cartão no cancelamento
   const cardReversed =
     sale.status === "CANCELADA"
       ? new Set(
           (
             await prisma.settlement.findMany({
-              where: { companyId: ctx.companyId, reversedAt: { not: null }, reversalReason: { startsWith: "Venda cancelada" }, autoKey: { in: sale.items.map((i) => `${CARD_AUTO_PREFIX}${i.id}`) } },
+              where: { companyId: ctx.companyId, reversedAt: { not: null }, reversalReason: { startsWith: "Venda cancelada" }, OR: autoKeyWhere },
               select: { autoKey: true },
             })
-          ).map((r) => r.autoKey!.slice(CARD_AUTO_PREFIX.length)),
+          ).map((r) => itemOfAuto(r.autoKey!)),
         )
       : new Set<string>();
+  const partCardIds = [...new Set(sale.items.flatMap((i) => parseSupplierParts(i.supplierPartsJson).map((p) => p.cardAccountId)).filter(Boolean))] as string[];
+  const partCardNames = new Map(
+    (partCardIds.length ? await prisma.financialAccount.findMany({ where: { id: { in: partCardIds }, companyId: ctx.companyId }, select: { id: true, name: true } }) : []).map((c) => [c.id, c.name]),
+  );
   // Para onde vai cada valor da venda (rótulos da tela): quem pagou a quem, e o que o fornecedor deve à agência.
   const fin = sale.items.map(finItem);
   const flow = {
@@ -1347,6 +1434,10 @@ export async function getSale(ctx: Ctx, id: string) {
       supplierCommissionCents: showMargin ? i.supplierCommissionCents : null,
       overCents: showMargin ? i.overCents : null,
       cardFeeCents: showMargin ? i.cardFeeCents : null,
+      /** quanto a agência paga a este fornecedor (lado interno; null sem permissão de ver custos) */
+      agencyPaysSupplierCents: showMargin && i.commercialModel !== "COMISSAO" ? supplierPayableAmount(finItem(i)) : showMargin ? 0 : null,
+      /** pago em várias formas (interno): texto de cada forma, com o nome do cartão */
+      supplierPartsText: parseSupplierParts(i.supplierPartsJson).map((p) => supplierPartText(p, p.cardAccountId ? partCardNames.get(p.cardAccountId) : null)),
       /** cartão da agência: faturas em que a compra caiu (null = ainda não lançada no cartão) */
       cardBills: cardByItem.get(i.id) ?? null,
       /** venda cancelada: a compra no cartão foi estornada no cancelamento */

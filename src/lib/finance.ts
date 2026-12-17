@@ -44,6 +44,7 @@
 import { applyBps, formatBRL, ratioBps, sum } from "./money";
 import type { CommercialModel, OverSource, SupplierPayment } from "./constants";
 import { canSplit, type ClientPay } from "./client-pay";
+import { normalizeSupplierPart, supplierPartsIssues, type SupplierPart } from "./supplier-parts";
 
 export type SaleItemInput = {
   commercialModel: CommercialModel;
@@ -60,6 +61,9 @@ export type SaleItemInput = {
   clientDirectCents?: number;
   /** Valor realmente pago ao fornecedor (null/undefined = não informado = usa o previsto). */
   supplierPaidCents?: number | null;
+  /** Como a agência paga o fornecedor; DIVIDIDO = em mais de uma forma (supplierParts). */
+  supplierPayment?: string | null;
+  supplierParts?: SupplierPart[];
 };
 
 export type SaleTotals = {
@@ -256,6 +260,9 @@ export function validateSaleFinancials(
       issues.push({ field: `items.${idx}.cardFeeCents`, message: `Produto ${idx + 1}: a taxa CC só se aplica quando o cliente paga direto ao fornecedor (modelo Comissão).` });
     if (v(i.cardFeeCents) > v(i.ravCents) + v(i.duCents))
       issues.push({ field: `items.${idx}.cardFeeCents`, message: `Produto ${idx + 1}: a taxa CC não pode ser maior que as taxas RAV + DU.` });
+    if (i.commercialModel !== "COMISSAO" && i.supplierPayment === "DIVIDIDO")
+      for (const message of supplierPartsIssues(i.supplierParts ?? [], supplierPayableAmount(i), `Produto ${idx + 1}`))
+        issues.push({ field: `items.${idx}.supplierParts`, message });
     if (overFromClient(i) && i.commercialModel !== "COMISSAO" && v(i.overCents) > i.priceCents)
       issues.push({
         field: `items.${idx}.overCents`,
@@ -316,6 +323,10 @@ export type SupplierPaymentFields = {
   supplierRefundDueDate?: string | null;
   /** Como o over foi recebido (FORNECEDOR | CLIENTE). */
   overSource?: string | null;
+  /** Custo do fornecedor (para saber se, no "os dois", a agência ainda paga alguma coisa). */
+  costCents?: number | null;
+  /** DIVIDIDO: as formas com que a agência paga o fornecedor. */
+  supplierParts?: SupplierPart[] | null;
   overCents?: number | null;
 };
 
@@ -333,8 +344,12 @@ export function normalizeSupplierPayment<T extends SupplierPaymentFields>(i: T) 
   let pay: SupplierPayment = i.supplierPayment ?? (i.commercialModel === "COMISSAO" ? "CLIENTE_DIRETO" : "FATURADO");
   if (i.commercialModel === "COMISSAO") pay = "CLIENTE_DIRETO";
   const commercialModel: CommercialModel = pay === "CLIENTE_DIRETO" ? "COMISSAO" : i.commercialModel;
-  const card = pay === "CARTAO_AGENCIA";
+  // em mais de uma forma, sem nenhuma informada: volta ao faturado (a forma única de sempre)
+  if (pay === "DIVIDIDO" && !(i.supplierParts ?? []).length) pay = "FATURADO";
   const clientDirectCents = commercialModel === "COMISSAO" ? 0 : Math.max(0, v(i.clientDirectCents ?? undefined));
+  // "os dois" com o custo inteiro pago direto pelo cliente: a agência não paga nada, então não há o que dividir
+  if (pay === "DIVIDIDO" && clientDirectCents > 0 && clientDirectCents >= v(i.costCents ?? undefined)) pay = "FATURADO";
+  const card = pay === "CARTAO_AGENCIA";
   const mixed = commercialModel !== "COMISSAO" && clientDirectCents > 0;
   const keepClientPays = pay === "CLIENTE_DIRETO" || mixed;
   const supplierPaidCents = commercialModel === "COMISSAO" || i.supplierPaidCents == null ? null : Math.max(0, i.supplierPaidCents);
@@ -347,6 +362,7 @@ export function normalizeSupplierPayment<T extends SupplierPaymentFields>(i: T) 
     supplierPaidCents,
     supplierRefundDueDate,
     // sem over não há de onde ele veio: volta ao padrão (repasse do fornecedor)
+    supplierParts: pay === "DIVIDIDO" ? (i.supplierParts ?? []).map(normalizeSupplierPart) : [],
     overSource: (i.overSource === "CLIENTE" && v(i.overCents ?? undefined) > 0 ? "CLIENTE" : "FORNECEDOR") as OverSource,
     supplierPayMethod: pay === "A_VISTA" ? i.supplierPayMethod || null : null,
     supplierCardAccountId: card ? i.supplierCardAccountId || null : null,

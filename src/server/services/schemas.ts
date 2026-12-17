@@ -18,6 +18,7 @@ import {
 } from "@/lib/constants";
 import { normalizeSupplierPayment } from "@/lib/finance";
 import { CLIENT_PAY_METHOD_VALUES, CLIENT_PAYMENTS_MAX } from "@/lib/client-pay";
+import { SUPPLIER_PART_METHOD_VALUES, SUPPLIER_PARTS_MAX } from "@/lib/supplier-parts";
 import { isIsoDate } from "@/lib/dates";
 import { isValidDocument, onlyDigits } from "@/lib/utils";
 import { normalizeDocCode, normalizeGender } from "@/lib/client-identity";
@@ -92,11 +93,32 @@ export const saleItemSchema = z.object({
   // valor realmente pago ao fornecedor (null = não informado); e o vencimento do "a receber" quando a agência paga a mais
   supplierPaidCents: cents.optional().nullable(),
   supplierRefundDueDate: optDate,
+  // DIVIDIDO: a agência paga o fornecedor em mais de uma forma (lado interno; não vai para o contrato)
+  supplierParts: z
+    .array(
+      z.object({
+        key: z.string().trim().min(1).max(40).regex(/^[A-Za-z0-9_-]+$/, "Forma de pagamento inválida."),
+        method: z.enum(SUPPLIER_PART_METHOD_VALUES),
+        amountCents: cents,
+        date: optDate,
+        cardAccountId: id.optional().nullable().or(z.literal("")).transform((v) => v || null),
+        cardInstallments: z.number().int().min(1, "Parcelas inválidas.").max(24, "No máximo 24 parcelas.").default(1),
+        cardStartInstallment: z.number().int().min(1).max(24).default(1),
+        cardFirstBillMonth: billMonth.optional().nullable().or(z.literal("")).transform((v) => v || null),
+        payMethod: z.enum(SUPPLIER_CASH_METHODS).optional().nullable().or(z.literal("")).transform((v) => v || null),
+        accountId: id.optional().nullable().or(z.literal("")).transform((v) => v || null),
+        installments: z.number().int().min(1, "Parcelas inválidas.").max(24, "No máximo 24 parcelas.").default(1),
+      }),
+    )
+    .max(SUPPLIER_PARTS_MAX, `No máximo ${SUPPLIER_PARTS_MAX} formas de pagamento ao fornecedor.`)
+    .default([]),
 })
   .transform((i) => normalizeSupplierPayment(i))
   .superRefine((i, c) => {
     if (i.supplierPayment === "A_VISTA" && !i.supplierPayMethod)
       c.addIssue({ code: "custom", path: ["supplierPayMethod"], message: "Escolha como a agência pagou (pix, transferência, dinheiro ou débito)." });
+    if (new Set(i.supplierParts.map((p) => p.key)).size !== i.supplierParts.length)
+      c.addIssue({ code: "custom", path: ["supplierParts"], message: "Formas de pagamento ao fornecedor repetidas." });
     if (i.supplierPayment === "CARTAO_AGENCIA" && i.supplierCardStartInstallment > i.supplierCardInstallments)
       c.addIssue({ code: "custom", path: ["supplierCardStartInstallment"], message: "A parcela inicial não pode ser maior que o número de parcelas." });
   });
