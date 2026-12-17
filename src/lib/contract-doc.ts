@@ -203,8 +203,9 @@ function parsePlan(json: string): PlanRow[] {
   }
 }
 
+/** Primeira linha da descrição, curta (o detalhe completo do produto já está no quadro dele). */
 const shortText = (s: string | null, max = 70) => {
-  const t = (s ?? "").replace(/\s+/g, " ").trim();
+  const t = (s ?? "").trim().split("\n")[0].replace(/\s+/g, " ").trim();
   return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
 };
 

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Download } from "lucide-react";
 import { orNotFound } from "@/server/page-helpers";
 import { requirePageContext } from "@/server/auth";
 import { can } from "@/server/context";
@@ -71,7 +72,7 @@ export default async function ContractPage({ params }: { params: Params }) {
               {canEditText && <ContractTextEditor id={c.id} customized={!!doc?.customized} initial={editInitial} issued={c.status === "AGUARDANDO_ENVIO"} />}
               {issued && doc && (
                 <a href={`/api/contratos/${c.id}/pdf`} download className="inline-flex h-10 items-center gap-2 rounded-lg border border-line bg-white px-4 text-sm font-medium text-ink hover:bg-slate-50">
-                  Baixar PDF
+                  <Download className="h-4 w-4" /> Baixar PDF
                 </a>
               )}
             <ContractActions

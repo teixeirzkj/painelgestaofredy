@@ -213,8 +213,7 @@ class Writer {
     this.page.drawRectangle({ x: M, y: this.y - h, width: CW, height: h, borderColor: LINE, borderWidth: 0.6 });
     let y = this.y - 14;
     for (const [k, v] of lines) {
-      this.text(k, M + 8, y, 9, this.bold);
-      this.text(v, M + 8 + this.bold.widthOfTextAtSize(latin(k), 9), y, 9, this.bold);
+      this.text(`${k}${v}`, M + 8, y, 9, this.bold);
       y -= 12;
     }
     this.y -= h + 12;
