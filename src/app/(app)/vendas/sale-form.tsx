@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { toast } from "sonner";
 import {
   Plus,
   Trash2,
@@ -44,6 +45,7 @@ import {
 } from "@/lib/constants";
 import { billMonthLabel, billMonthOf, cardPlan } from "@/lib/card-bills";
 import { cn, formatDocument, newKey, shortText } from "@/lib/utils";
+import { mixedAgencyPart, mixedGap as splitGap, typeAgencyPart, typeClientDirect } from "@/lib/mixed-split";
 import { AiImport } from "./ai-import";
 import { CLIENT_PAY_METHODS, CLIENT_PAY_METHOD_VALUES, CLIENT_PAYMENTS_MAX, canSplit, clientPayText, type ClientPay } from "@/lib/client-pay";
 import type { SaleExtraction } from "@/server/services/ai-extract";
@@ -73,6 +75,11 @@ type Item = {
   cardOld?: boolean;
   /** só na tela: "Os dois" selecionado (o servidor deduz pelo clientDirectCents > 0) */
   mixed?: boolean;
+  /** só na tela, "Os dois": valor digitado em "Pago à agência" (sem digitar, é o cobrado − o pago direto) */
+  agencyPartCents?: number | null;
+  /** só na tela, "Os dois": a pessoa digitou o campo (ele manda; o outro se preenche sozinho até ser digitado) */
+  agencyTyped?: boolean;
+  directTyped?: boolean;
 } & SupplierPayFields;
 /** Como a agência paga o fornecedor (vazio = não escolhido). */
 type SupplierPayFields = {
@@ -187,6 +194,13 @@ function cardPreview(i: Item, card: AgencyCard | undefined, saleDate: string) {
   const old = start > 1 ? ` (parcelas ${start} a ${installments}; as anteriores já estavam pagas)` : "";
   return `${where}${each}${old}.`;
 }
+
+/** "Os dois": estado dos dois campos (ver src/lib/mixed-split.ts). */
+const splitOf = (i: Item) => ({ chargeCents: itemCharge(i), clientDirectCents: i.clientDirectCents, agencyPartCents: i.agencyPartCents, agencyTyped: i.agencyTyped, directTyped: i.directTyped });
+/** "Os dois": o valor mostrado em "Pago à agência" (digitado, ou o cobrado − o pago direto). */
+const agencyPartOf = (i: Item) => mixedAgencyPart(splitOf(i));
+/** "Os dois": quanto falta (+) ou sobra (−) para "pago à agência + pago direto" fechar com o cobrado do cliente. */
+const mixedGap = (i: Item) => splitGap(splitOf(i));
 
 /**
  * Descrição do produto: começa com a altura de um campo comum e cresce com o texto
@@ -519,6 +533,9 @@ export function SaleForm({
       list.map((i) => {
         if (i.uid !== uid) return i;
         const next = { ...i, ...patch };
+        // "Os dois": só "Pago à agência" foi digitado → o pago direto acompanha o cobrado (ex.: mudou o valor vendido)
+        if (next.mixed && next.agencyTyped && !next.directTyped && next.agencyPartCents != null && !("clientDirectCents" in patch))
+          next.clientDirectCents = Math.max(0, itemCharge(next) - next.agencyPartCents);
         if (next.autoRule) {
           const rule = pickRule(rules, next.operatorId || next.supplierId, next.productType) ?? pickRule(rules, next.supplierId, next.productType);
           if (rule) {
@@ -550,6 +567,10 @@ export function SaleForm({
     if (i.commercialModel === "COMISSAO") patch.commercialModel = "INTERMEDIACAO";
     if (i.supplierPayment === "CLIENTE_DIRETO") patch.supplierPayment = "FATURADO";
     if (nextMode === "AGENCIA") patch.clientDirectCents = 0;
+    // ao entrar/sair do "Os dois", os dois campos voltam ao automático
+    patch.agencyTyped = false;
+    patch.directTyped = false;
+    patch.agencyPartCents = null;
     updateItem(i.uid, patch);
   }
 
@@ -587,6 +608,22 @@ export function SaleForm({
       setErrors({ clientId: "Selecione ou cadastre o cliente." });
       return;
     }
+    // "Os dois": pago à agência + pago direto precisa fechar com o cobrado do cliente
+    const gaps: Record<string, string> = {};
+    items.forEach((i, idx) => {
+      if (!i.mixed || i.commercialModel === "COMISSAO") return;
+      const gap = mixedGap(i);
+      if (gap === 0) return;
+      gaps[`items.${idx}.clientDirectCents`] =
+        `Produto ${idx + 1}: pago à agência (${formatBRL(agencyPartOf(i))}) + pago direto ao fornecedor (${formatBRL(i.clientDirectCents)}) = ${formatBRL(agencyPartOf(i) + i.clientDirectCents)}, ` +
+        `mas o cliente foi cobrado ${formatBRL(itemCharge(i))} (valor vendido + RAV/DU) — ${gap > 0 ? "faltam" : "sobram"} ${formatBRL(Math.abs(gap))}. ` +
+        "As duas partes precisam fechar com o cobrado porque o pago à agência vira as parcelas a receber do cliente e o pago direto define o saldo com o fornecedor. Ajuste um dos campos ou o valor vendido.";
+    });
+    if (Object.keys(gaps).length) {
+      setErrors(gaps);
+      toast.error(Object.values(gaps)[0]);
+      return;
+    }
     const payload = {
       saleDate: g.saleDate,
       clientId: client.id,
@@ -604,7 +641,7 @@ export function SaleForm({
       intermediaryId: g.intermediaryId || null,
       intermediaryCommissionCents: g.intermediaryId ? interComm : 0,
       commission,
-      items: items.map(({ uid: _uid, autoRule: _a, cardOld, mixed, ...i }) => {
+      items: items.map(({ uid: _uid, autoRule: _a, cardOld, mixed, agencyPartCents: _ap, agencyTyped: _at, directTyped: _dt, ...i }) => {
         const isMixed = !!mixed && i.commercialModel !== "COMISSAO";
         const directToSupplier = i.supplierPayment === "CLIENTE_DIRETO" || isMixed;
         return {
@@ -895,17 +932,33 @@ export function SaleForm({
                   {mode === "MISTO" && (
                     <div className="mt-3 space-y-3 rounded-lg border border-brand-100 bg-brand-25 p-3">
                       <p className="text-xs font-medium text-brand-800">
-                        Divida o valor cobrado do cliente ({formatBRL(itemCharge(i))}) entre as duas formas — um campo preenche o outro.
+                        Divida o valor cobrado do cliente ({formatBRL(itemCharge(i))}) entre as duas formas. O campo que você digita manda; o outro se preenche sozinho e também pode ser editado.
                       </p>
                       <div className="grid gap-3 sm:grid-cols-2">
-                        <Field label="Pago à agência (R$)" hint="Pix, entrada, taxa… gera parcelas a receber">
-                          <MoneyInput value={Math.max(0, itemCharge(i) - i.clientDirectCents)} onChange={(vv) => updateItem(i.uid, { clientDirectCents: Math.max(0, itemCharge(i) - vv) })} />
+                        <Field
+                          label="Pago à agência (R$)"
+                          hint={i.agencyTyped || !i.directTyped ? "Pix, entrada, taxa… gera parcelas a receber" : "preenchido sozinho (cobrado − pago direto); pode editar"}
+                        >
+                          <MoneyInput
+                            value={agencyPartOf(i)}
+                            onChange={(vv) => updateItem(i.uid, typeAgencyPart(splitOf(i), vv))}
+                          />
                         </Field>
-                        <Field label="Pago direto ao fornecedor (R$)" error={err(`items.${idx}.clientDirectCents`)} hint="ex.: cartão no sistema da operadora">
-                          <MoneyInput value={i.clientDirectCents} onChange={(vv) => updateItem(i.uid, { clientDirectCents: vv })} />
+                        <Field
+                          label="Pago direto ao fornecedor (R$)"
+                          error={err(`items.${idx}.clientDirectCents`)}
+                          hint={i.directTyped || !i.agencyTyped ? "ex.: cartão no sistema da operadora" : "preenchido sozinho (cobrado − pago à agência); pode editar"}
+                        >
+                          <MoneyInput value={i.clientDirectCents} onChange={(vv) => updateItem(i.uid, typeClientDirect(splitOf(i), vv))} />
                         </Field>
                       </div>
-                      <OverFromClientShortcut item={i} agencyPart={Math.max(0, itemCharge(i) - i.clientDirectCents)} error={err(`items.${idx}.overCents`)} onChange={(patch) => updateItem(i.uid, { ...patch, autoRule: false })} />
+                      <MixedGapNote
+                        item={i}
+                        onFixDirect={() => updateItem(i.uid, { clientDirectCents: Math.max(0, itemCharge(i) - agencyPartOf(i)), directTyped: false, agencyTyped: true, agencyPartCents: agencyPartOf(i) })}
+                        onFixAgency={() => updateItem(i.uid, { agencyTyped: false, agencyPartCents: null, directTyped: true })}
+                        onFixPrice={() => updateItem(i.uid, { priceCents: Math.max(0, i.priceCents - mixedGap(i)) })}
+                      />
+                      <OverFromClientShortcut item={i} agencyPart={agencyPartOf(i)} error={err(`items.${idx}.overCents`)} onChange={(patch) => updateItem(i.uid, { ...patch, autoRule: false })} />
                       <MixedBalanceNote item={i} />
                       <ClientPaysEditor item={i} expected={i.clientDirectCents} onChange={(clientPayments) => updateItem(i.uid, { clientPayments })} />
                     </div>
@@ -1688,10 +1741,50 @@ function OverFromClientShortcut({ item: i, agencyPart, error, onChange }: { item
   );
 }
 
+/**
+ * "Os dois": quando as duas partes não fecham com o cobrado do cliente, mostra a diferença e oferece três acertos.
+ * Não trava enquanto a pessoa digita; só o salvamento é bloqueado (com a explicação da regra).
+ */
+function MixedGapNote({ item: i, onFixDirect, onFixAgency, onFixPrice }: { item: Item; onFixDirect: () => void; onFixAgency: () => void; onFixPrice: () => void }) {
+  const gap = mixedGap(i);
+  if (gap === 0) return null;
+  const agency = agencyPartOf(i);
+  const newDirect = itemCharge(i) - agency;
+  const newAgency = itemCharge(i) - i.clientDirectCents;
+  const newPrice = i.priceCents - gap;
+  return (
+    <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-900" role="status">
+      <p>
+        Pago à agência <b className="tabular">{formatBRL(agency)}</b> + pago direto <b className="tabular">{formatBRL(i.clientDirectCents)}</b> ={" "}
+        <b className="tabular">{formatBRL(agency + i.clientDirectCents)}</b>; o cobrado do cliente é <b className="tabular">{formatBRL(itemCharge(i))}</b>.{" "}
+        {gap > 0 ? "Faltam" : "Sobram"} <b className="tabular">{formatBRL(Math.abs(gap))}</b>.
+      </p>
+      <p className="mt-1 text-xs">Para salvar, as duas partes precisam fechar com o cobrado (o pago à agência vira as parcelas do cliente; o pago direto define o saldo com o fornecedor).</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {newDirect >= 0 && (
+          <Button type="button" size="sm" variant="outline" onClick={onFixDirect}>
+            Pago direto = {formatBRL(newDirect)}
+          </Button>
+        )}
+        {newAgency >= 0 && (
+          <Button type="button" size="sm" variant="outline" onClick={onFixAgency}>
+            Pago à agência = {formatBRL(newAgency)}
+          </Button>
+        )}
+        {newPrice > 0 && (
+          <Button type="button" size="sm" variant="outline" onClick={onFixPrice}>
+            Valor vendido = {formatBRL(newPrice)}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** MISTO: frase-resumo do que a agência ainda repassa ao fornecedor (ou tem a receber dele). */
 function MixedBalanceNote({ item: i }: { item: Item }) {
   const charge = itemCharge(i);
-  const agencyPart = Math.max(0, charge - i.clientDirectCents);
+  const agencyPart = agencyPartOf(i);
   const net = Math.max(0, i.costCents - i.clientDirectCents);
   const surplus = Math.max(0, i.clientDirectCents - i.costCents);
   if (i.clientDirectCents <= 0)
