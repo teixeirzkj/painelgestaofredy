@@ -85,6 +85,18 @@ export const SUPPLIER_PAYMENT_HELP: Record<SupplierPayment, string> = {
   A_VISTA: "Vira uma conta a pagar com a forma escolhida; o financeiro dá a baixa na conta bancária usada.",
 };
 
+/**
+ * Como o over do produto foi recebido.
+ * - FORNECEDOR: incentivo que o fornecedor repassa à agência (vira conta a receber do fornecedor e soma na receita).
+ * - CLIENTE: over cobrado do cliente "por fora" e pago à agência (Pix etc.). Já está no valor vendido: não soma de
+ *   novo na receita, não vira conta a receber do fornecedor; continua listado como over nos relatórios.
+ */
+export const OVER_SOURCES = labels({
+  FORNECEDOR: "Repasse do fornecedor",
+  CLIENTE: "Pago pelo cliente à agência",
+});
+export type OverSource = (typeof OVER_SOURCES.values)[number];
+
 /** Formas de pagar o fornecedor à vista (saem da lista geral de formas de pagamento). */
 export const SUPPLIER_CASH_METHODS = ["PIX", "TRANSFERENCIA", "DINHEIRO", "CARTAO_DEBITO", "DEBITO_CONTA"] as const satisfies readonly PaymentMethod[];
 export type SupplierCashMethod = (typeof SUPPLIER_CASH_METHODS)[number];

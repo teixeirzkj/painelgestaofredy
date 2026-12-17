@@ -274,7 +274,8 @@ export async function sellerDashboard(ctx: Ctx, sellerId: string, month: string)
     commissionCents: sum(sales.map((s) => s.sellerCommissionCents)),
     revenue: {
       commission: sum(items.filter((i) => i.commercialModel === "COMISSAO").map((i) => i.supplierCommissionCents)) + sum(items.filter((i) => i.commercialModel !== "COMISSAO").map((i) => i.priceCents - i.costCents)),
-      over: sum(items.map((i) => i.overCents)),
+      // o over pago pelo cliente na Intermediação/Revenda já está em "commission" (valor − custo): não soma de novo
+      over: sum(items.map((i) => (i.overSource === "CLIENTE" && i.commercialModel !== "COMISSAO" ? 0 : i.overCents))),
       fees: sum(items.map((i) => i.ravCents + i.duCents)) + sum(sales.map((s) => s.feesCents)),
     },
     goal,

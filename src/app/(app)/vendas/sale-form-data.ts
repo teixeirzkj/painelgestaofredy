@@ -7,7 +7,7 @@ import { sellerOptions } from "@/server/services/settings";
 import { activeRules } from "@/server/services/catalog";
 import { excursionOptions } from "@/server/services/excursions";
 import { cardOptions } from "@/server/services/cards";
-import type { CommercialModel, SupplierPayment } from "@/lib/constants";
+import type { CommercialModel, OverSource, SupplierPayment } from "@/lib/constants";
 import { clientDocHint, type IdentityInput } from "@/lib/client-identity";
 import { parseClientPays } from "@/lib/client-pay";
 import type { SaleFormInitial } from "./sale-form";
@@ -95,6 +95,7 @@ export async function editSaleFormData(ctx: Ctx, id: string) {
       ravCents: i.ravCents,
       duCents: i.duCents,
       overCents: i.overCents,
+      overSource: (i.overSource === "CLIENTE" ? "CLIENTE" : "FORNECEDOR") as OverSource,
       cardFeeCents: i.cardFeeCents,
       commercialModel: i.commercialModel as CommercialModel,
       priceCents: i.priceCents,

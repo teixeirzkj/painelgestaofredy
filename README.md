@@ -84,7 +84,7 @@ Cada produto da venda tem um **modelo comercial**:
 | Comissão | fornecedor (direto) | nenhuma | comissão + over + RAV + DU − taxa CC (conta a receber do fornecedor) |
 
 - **RAV/DU**: cobradas do cliente, receita da agência. **Taxa CC**: só no modelo comissão e nunca maior que RAV+DU.
-- **Over**: incentivo do fornecedor; gera conta a receber. **Intermediário**: comissão vira conta a pagar ao parceiro e reduz o lucro.
+- **Over**: por padrão é incentivo do fornecedor e gera conta a receber. Se foi **pago pelo cliente à agência** ("Como o over foi recebido" = "Pago pelo cliente à agência", ou no modo "Os dois" a caixa "Este valor é over"), ele já está no valor vendido: não soma de novo na receita, não gera a receber do fornecedor e aparece à parte no DRE ("Over recebido do cliente") e nos relatórios. No modelo Comissão, o over do cliente é cobrado pela agência além do que o cliente paga ao fornecedor. **Intermediário**: comissão vira conta a pagar ao parceiro e reduz o lucro.
 - **Pagantes**: cada parcela pode ter um pagante diferente do cliente; cliente, pagante e passageiro são cadastros independentes.
 - **Faturas de fornecedores** consolidam contas a pagar existentes (não criam despesa nova); a quitação baixa todos os itens numa transação e itens de fatura não podem ser baixados avulsos.
 - **Reembolsos** (cliente/fornecedor) são repasses e ficam fora do DRE; **multas** entram no resultado.

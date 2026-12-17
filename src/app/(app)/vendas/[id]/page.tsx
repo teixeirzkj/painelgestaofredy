@@ -61,18 +61,25 @@ function supplierPaymentText(i: {
   priceCents: number;
   ravCents: number;
   duCents: number;
+  costCents: number | null;
+  overCents: number | null;
+  overSource: string;
 }) {
   // MISTO ("os dois"): parte direto ao fornecedor, o resto à agência (que paga o saldo ao fornecedor).
   if (i.commercialModel !== "COMISSAO" && i.clientDirectCents > 0) {
     const how = clientPayText(parseClientPays(i.clientPaymentsJson));
     const agencyPart = Math.max(0, i.priceCents + i.ravCents + i.duCents - i.clientDirectCents);
+    const overNote = i.overSource === "CLIENTE" && (i.overCents ?? 0) > 0 ? ` (dos quais ${formatBRL(i.overCents)} são over)` : "";
+    const surplus = i.costCents != null ? i.clientDirectCents - i.costCents : null;
     const balance =
-      i.supplierPayment === "CARTAO_AGENCIA"
+      surplus != null && surplus >= 0
+        ? `a agência não paga nada ao fornecedor${surplus > 0 ? `; o fornecedor devolve ${formatBRL(surplus)} à agência (comissão/saldo)` : ""}`
+        : i.supplierPayment === "CARTAO_AGENCIA"
         ? `a agência paga o saldo no cartão ${i.supplierCardAccount?.name ?? "da agência"}`
         : i.supplierPayment === "A_VISTA"
           ? `a agência paga o saldo à vista${i.supplierPayMethod ? ` · ${PAYMENT_METHODS.label(i.supplierPayMethod)}` : ""}`
           : "a agência paga o saldo ao fornecedor (faturado)";
-    return `os dois: cliente paga ${formatBRL(i.clientDirectCents)} direto ao fornecedor${how ? ` · ${how}` : ""} e ${formatBRL(agencyPart)} à agência; ${balance}`;
+    return `os dois: cliente paga ${formatBRL(i.clientDirectCents)} direto ao fornecedor${how ? ` · ${how}` : ""} e ${formatBRL(agencyPart)} à agência${overNote}; ${balance}`;
   }
   switch (i.supplierPayment) {
     case "CLIENTE_DIRETO":
@@ -248,11 +255,17 @@ export default async function SalePage({ params }: { params: Params }) {
                 columns={3}
                 items={[
                   { label: "Total vendido", value: <span className="font-display text-lg font-semibold">{formatBRL(s.grossCents)}</span> },
-                  { label: "A receber pela agência", value: formatBRL(s.clientPayableCents) },
+                  { label: "Pago pelo cliente à agência", value: formatBRL(s.flow.paidToAgencyCents) },
+                  ...(s.flow.paidDirectToSupplierCents > 0 ? [{ label: "Pago pelo cliente direto ao fornecedor", value: formatBRL(s.flow.paidDirectToSupplierCents) }] : []),
                   ...(s.permissions.showMargin
                     ? [
                         { label: "Receita da agência", value: formatBRL(s.agencyRevenueCents) },
-                        { label: "Repasse a fornecedores", value: formatBRL(s.costCents) },
+                        { label: "Custo dos fornecedores", value: formatBRL(s.costCents) },
+                        { label: "Pago pela agência ao fornecedor", value: formatBRL(s.flow.agencyPaysSupplierCents) },
+                        ...((s.flow.supplierBalanceCents ?? 0) > 0 ? [{ label: "Saldo/comissão a receber do fornecedor", value: formatBRL(s.flow.supplierBalanceCents) }] : []),
+                        ...((s.flow.supplierCommissionCents ?? 0) > 0 ? [{ label: "Comissão (e RAV/DU) a receber do fornecedor", value: formatBRL(s.flow.supplierCommissionCents) }] : []),
+                        ...((s.flow.overSupplierCents ?? 0) > 0 ? [{ label: "Over · repasse do fornecedor (a receber dele)", value: formatBRL(s.flow.overSupplierCents) }] : []),
+                        ...((s.flow.overClientCents ?? 0) > 0 ? [{ label: "Over · pago pelo cliente à agência", value: formatBRL(s.flow.overClientCents) }] : []),
                         {
                           label: "Lucro bruto",
                           value: (
@@ -323,7 +336,12 @@ export default async function SalePage({ params }: { params: Params }) {
                     {s.permissions.showMargin && (
                       <Td align="right">
                         {i.commercialModel === "COMISSAO" ? `+${formatBRL(i.supplierCommissionCents)}` : formatBRL(i.costCents)}
-                        {(i.overCents ?? 0) > 0 && <p className="text-[11px] text-success">over +{formatBRL(i.overCents)}</p>}
+                        {(i.overCents ?? 0) > 0 && (
+                          <p className="text-[11px] text-success">
+                            over {i.overSource === "CLIENTE" ? "" : "+"}
+                            {formatBRL(i.overCents)} · {i.overSource === "CLIENTE" ? "pago pelo cliente à agência (já no valor)" : "repasse do fornecedor"}
+                          </p>
+                        )}
                         {(i.cardFeeCents ?? 0) > 0 && <p className="text-[11px] text-danger">taxa CC −{formatBRL(i.cardFeeCents)}</p>}
                         {i.commercialModel !== "COMISSAO" &&
                           i.supplierPaidCents != null &&

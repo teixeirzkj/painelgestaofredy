@@ -12,7 +12,7 @@
 import { prisma } from "../db";
 import type { Period } from "@/lib/dates";
 import { sum, ratioBps } from "@/lib/money";
-import { supplierBonusCents, type SaleItemInput } from "@/lib/finance";
+import { itemClientOverExtra, itemOverFromClient, itemOverFromSupplier, supplierBonusCents, type SaleItemInput } from "@/lib/finance";
 import { PASS_THROUGH_CATEGORIES, PAYABLE_CATEGORIES } from "@/lib/constants";
 import { categoryMap } from "./admin";
 
@@ -38,7 +38,11 @@ export async function computeDre(companyId: string, p: Period) {
   const intermediation = sum(by("INTERMEDIACAO").map((i) => i.priceCents - i.costCents));
   const resale = sum(by("REVENDA").map((i) => i.priceCents));
   const supplierCommission = sum(by("COMISSAO").map((i) => i.supplierCommissionCents));
-  const over = sum(items.map((i) => i.overCents));
+  const fin = (i: (typeof items)[number]) => i as unknown as SaleItemInput;
+  // over do fornecedor + over que o cliente pagou A MAIS (modelo Comissão). O over do cliente na Intermediação/Revenda
+  // já está na margem (valor vendido − custo): aparece só como linha informativa, para não contar duas vezes.
+  const over = sum(items.map((i) => itemOverFromSupplier(fin(i)) + itemClientOverExtra(fin(i))));
+  const overClientInMargin = sum(items.map((i) => itemOverFromClient(fin(i)) - itemClientOverExtra(fin(i))));
   const supplierBonus = sum(items.map((i) => supplierBonusCents(i as unknown as SaleItemInput)));
   const ravDu = sum(items.map((i) => i.ravCents + i.duCents));
   const serviceFees = sum(sales.map((s) => s.feesCents));
@@ -75,6 +79,9 @@ export async function computeDre(companyId: string, p: Period) {
     { key: "revenda", label: "Vendas de revenda e operação própria", amountCents: resale, level: 1, kind: "plus" },
     { key: "comissao_fornecedor", label: "Comissões de fornecedores", amountCents: supplierCommission, level: 1, kind: "plus" },
     { key: "over", label: "Incentivos (over)", amountCents: over, level: 1, kind: "plus" },
+    ...(overClientInMargin > 0
+      ? [{ key: "over_cliente", label: "Over recebido do cliente (já incluso na margem acima)", amountCents: overClientInMargin, level: 2 as const, kind: "info" as const }]
+      : []),
     { key: "bonificacao", label: "Bonificações de fornecedores", amountCents: supplierBonus, level: 1, kind: "plus" },
     { key: "rav_du", label: "Taxas RAV e DU", amountCents: ravDu, level: 1, kind: "plus" },
     { key: "taxa_servico", label: "Taxas de serviço", amountCents: serviceFees, level: 1, kind: "plus" },

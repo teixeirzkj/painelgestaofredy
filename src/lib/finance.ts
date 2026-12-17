@@ -6,7 +6,10 @@
  *   rav/du  taxas RAV e DU cobradas do cliente — receita da agência
  *   cost    custo/repasse ao fornecedor (INTERMEDIACAO e REVENDA)
  *   supplierCommission  comissão paga pelo fornecedor (modelo COMISSAO)
- *   over    incentivo pago pelo fornecedor — receita da agência
+ *   over    incentivo pago pelo fornecedor — receita da agência. Com overSource = "CLIENTE", é o over cobrado do
+ *           cliente "por fora" e pago à agência (Pix etc.): nos modelos Intermediação/Revenda ele JÁ ESTÁ dentro do
+ *           valor vendido (não soma de novo na receita, não vira a receber do fornecedor); no modelo Comissão (o cliente
+ *           paga o produto ao fornecedor) é um valor a mais que o cliente paga à agência (entra no cobrado pela agência).
  *   cardFee taxa CC RAV/DU: quando o cliente paga direto ao fornecedor no cartão, o fornecedor
  *           retém essa taxa do repasse à agência (só no modelo COMISSAO e nunca maior que RAV+DU)
  *   clientDirect  MISTO ("os dois"): num item INTERMEDIACAO/REVENDA, a parte do valor que o cliente
@@ -24,6 +27,9 @@
  *     REVENDA       → price + rav + du + over          (receita bruta; cost = custo do produto vendido)
  *     COMISSAO      → comissão + over + rav + du − cardFee
  *   + taxas de serviço − descontos.
+ *   Over pago pelo cliente (overSource = CLIENTE): na Intermediação/Revenda já está no valor vendido, então sai do
+ *   "+ over" acima (não duplica) e não vira conta a receber do fornecedor; no modelo Comissão continua somando na
+ *   receita, mas é cobrado do cliente pela agência (entra no clientPayable e no faturamento) e não no repasse do fornecedor.
  * - MISTO: receita, lucro e margem NÃO mudam com clientDirect (as funções de receita não o usam). Dividir
  *   quem recebe o dinheiro só reparte o caixa: o cliente paga parte à agência e parte ao fornecedor, e o
  *   repasse da agência ao fornecedor cai na mesma medida. Se o cliente pagar ao fornecedor mais que o custo,
@@ -36,7 +42,7 @@
  */
 
 import { applyBps, formatBRL, ratioBps, sum } from "./money";
-import type { CommercialModel, SupplierPayment } from "./constants";
+import type { CommercialModel, OverSource, SupplierPayment } from "./constants";
 import { canSplit, type ClientPay } from "./client-pay";
 
 export type SaleItemInput = {
@@ -47,6 +53,8 @@ export type SaleItemInput = {
   ravCents?: number;
   duCents?: number;
   overCents?: number;
+  /** Como o over foi recebido: FORNECEDOR (padrão, repasse) ou CLIENTE (pago pelo cliente à agência). */
+  overSource?: OverSource | string | null;
   cardFeeCents?: number;
   /** MISTO: parte do valor que o cliente paga direto ao fornecedor (0 = modo normal). */
   clientDirectCents?: number;
@@ -64,6 +72,10 @@ export type SaleTotals = {
   grossProfitCents: number;
   supplierBonusCents: number;
   supplierReceivableCents: number;
+  /** Over repassado pelo fornecedor (vira conta a receber dele). */
+  overSupplierCents: number;
+  /** Over pago pelo cliente à agência (já está no valor cobrado do cliente; não vira a receber do fornecedor). */
+  overClientCents: number;
   marginBps: number;
 };
 export type SellerCommissionRule =
@@ -71,6 +83,29 @@ export type SellerCommissionRule =
   | { mode: "PERCENTUAL"; bps: number }; // % sobre o lucro antes da comissão do vendedor
 
 const v = (n: number | undefined) => n ?? 0;
+
+/** O over deste produto foi pago pelo cliente à agência (e não repassado pelo fornecedor)? */
+export function overFromClient(i: SaleItemInput): boolean {
+  return i.overSource === "CLIENTE" && v(i.overCents) > 0;
+}
+
+/** Over repassado pelo fornecedor (gera conta a receber "Over <fornecedor>"). */
+export function itemOverFromSupplier(i: SaleItemInput): number {
+  return overFromClient(i) ? 0 : v(i.overCents);
+}
+
+/** Over pago pelo cliente à agência (para relatório; não gera conta a receber do fornecedor). */
+export function itemOverFromClient(i: SaleItemInput): number {
+  return overFromClient(i) ? v(i.overCents) : 0;
+}
+
+/**
+ * Over pago pelo cliente que é um valor A MAIS do que o produto: só no modelo Comissão, em que o produto é pago ao
+ * fornecedor e o over vai para a agência. Nos demais modelos o over do cliente já está dentro do valor vendido.
+ */
+export function itemClientOverExtra(i: SaleItemInput): number {
+  return i.commercialModel === "COMISSAO" ? itemOverFromClient(i) : 0;
+}
 
 /** Valor cobrado do cliente pelo produto (tarifa + taxas RAV/DU). */
 export function itemCharge(i: SaleItemInput): number {
@@ -125,9 +160,12 @@ export function supplierReceivableCents(i: SaleItemInput): number {
   return supplierDirectSurplus(i) + supplierOverpayCents(i);
 }
 
-/** Taxas e incentivos que são receita da agência em qualquer modelo. */
+/**
+ * Taxas e incentivos que são receita da agência em qualquer modelo. O over pago pelo cliente só entra quando é um
+ * valor a mais (modelo Comissão); na Intermediação/Revenda ele já está no valor vendido e somá-lo de novo duplicaria.
+ */
 function itemFees(i: SaleItemInput): number {
-  return v(i.ravCents) + v(i.duCents) + v(i.overCents);
+  return v(i.ravCents) + v(i.duCents) + itemOverFromSupplier(i) + itemClientOverExtra(i);
 }
 
 export function itemRevenue(i: SaleItemInput): number {
@@ -150,10 +188,13 @@ export function itemMargin(i: SaleItemInput): number {
   return i.commercialModel === "REVENDA" ? itemRevenue(i) - i.costCents : itemRevenue(i);
 }
 
-/** Valor que o fornecedor deve repassar à agência no modelo COMISSAO (comissão + over + RAV/DU − taxa CC). */
+/**
+ * Valor que o fornecedor deve repassar à agência: no modelo COMISSAO, comissão + over + RAV/DU − taxa CC; nos demais,
+ * só o over. O over pago pelo cliente à agência nunca entra aqui (não vem do fornecedor).
+ */
 export function supplierRemittance(i: SaleItemInput): number {
-  if (i.commercialModel !== "COMISSAO") return v(i.overCents);
-  return i.supplierCommissionCents + itemFees(i) - v(i.cardFeeCents);
+  if (i.commercialModel !== "COMISSAO") return itemOverFromSupplier(i);
+  return i.supplierCommissionCents + v(i.ravCents) + v(i.duCents) + itemOverFromSupplier(i) - v(i.cardFeeCents);
 }
 
 export function calculateSale(
@@ -163,9 +204,11 @@ export function calculateSale(
   commission: SellerCommissionRule,
   intermediaryCommissionCents = 0,
 ): SaleTotals {
-  const grossCents = sum(items.map(itemCharge)) + feesCents - discountCents;
+  // over pago pelo cliente no modelo Comissão: valor a mais que o cliente paga à agência
+  const clientOverExtra = sum(items.map(itemClientOverExtra));
+  const grossCents = sum(items.map(itemCharge)) + clientOverExtra + feesCents - discountCents;
   const clientPayableCents =
-    sum(items.filter((i) => i.commercialModel !== "COMISSAO").map((i) => itemCharge(i) - itemClientDirect(i))) + feesCents - discountCents;
+    sum(items.filter((i) => i.commercialModel !== "COMISSAO").map((i) => itemCharge(i) - itemClientDirect(i))) + clientOverExtra + feesCents - discountCents;
   const costCents = sum(items.filter((i) => i.commercialModel !== "COMISSAO").map((i) => i.costCents));
   const agencyRevenueCents = sum(items.map(itemRevenue)) + feesCents - discountCents;
   const marginBeforeCommission = sum(items.map(itemMargin)) + feesCents - discountCents - intermediaryCommissionCents;
@@ -182,6 +225,8 @@ export function calculateSale(
     grossProfitCents,
     supplierBonusCents: sum(items.map(supplierBonusCents)),
     supplierReceivableCents: sum(items.map(supplierReceivableCents)),
+    overSupplierCents: sum(items.map(itemOverFromSupplier)),
+    overClientCents: sum(items.map(itemOverFromClient)),
     marginBps: ratioBps(grossProfitCents, grossCents),
   };
 }
@@ -211,6 +256,11 @@ export function validateSaleFinancials(
       issues.push({ field: `items.${idx}.cardFeeCents`, message: `Produto ${idx + 1}: a taxa CC só se aplica quando o cliente paga direto ao fornecedor (modelo Comissão).` });
     if (v(i.cardFeeCents) > v(i.ravCents) + v(i.duCents))
       issues.push({ field: `items.${idx}.cardFeeCents`, message: `Produto ${idx + 1}: a taxa CC não pode ser maior que as taxas RAV + DU.` });
+    if (overFromClient(i) && i.commercialModel !== "COMISSAO" && v(i.overCents) > i.priceCents)
+      issues.push({
+        field: `items.${idx}.overCents`,
+        message: `Produto ${idx + 1}: o over pago pelo cliente já faz parte do valor vendido, então não pode ser maior que ele (${formatBRL(i.priceCents)}).`,
+      });
     if (i.commercialModel !== "COMISSAO" && v(i.clientDirectCents) > itemCharge(i))
       issues.push({ field: `items.${idx}.clientDirectCents`, message: `Produto ${idx + 1}: o valor pago direto ao fornecedor não pode ser maior que o cobrado do cliente.` });
   });
@@ -264,6 +314,9 @@ export type SupplierPaymentFields = {
   supplierPaidCents?: number | null;
   /** Vencimento do "a receber do fornecedor" quando a agência paga a mais. */
   supplierRefundDueDate?: string | null;
+  /** Como o over foi recebido (FORNECEDOR | CLIENTE). */
+  overSource?: string | null;
+  overCents?: number | null;
 };
 
 /**
@@ -293,6 +346,8 @@ export function normalizeSupplierPayment<T extends SupplierPaymentFields>(i: T) 
     clientDirectCents,
     supplierPaidCents,
     supplierRefundDueDate,
+    // sem over não há de onde ele veio: volta ao padrão (repasse do fornecedor)
+    overSource: (i.overSource === "CLIENTE" && v(i.overCents ?? undefined) > 0 ? "CLIENTE" : "FORNECEDOR") as OverSource,
     supplierPayMethod: pay === "A_VISTA" ? i.supplierPayMethod || null : null,
     supplierCardAccountId: card ? i.supplierCardAccountId || null : null,
     supplierCardInstallments: card ? Math.min(Math.max(i.supplierCardInstallments || 1, 1), 24) : 1,

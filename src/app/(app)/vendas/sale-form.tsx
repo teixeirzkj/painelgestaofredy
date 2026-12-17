@@ -25,7 +25,7 @@ import { Modal, MoneyInput } from "@/components/ui/client";
 import { ClientForm } from "@/components/forms/client-form";
 import { useAction, issuesToMap } from "@/components/use-action";
 import { createSaleAction, createTripAction, searchClientsAction, tripOptionsAction, updateSaleAction } from "@/app/actions";
-import { calculateSale, itemCharge } from "@/lib/finance";
+import { calculateSale, itemCharge, itemOverFromSupplier, supplierPayableAmount, supplierRemittance } from "@/lib/finance";
 import { applyBps, formatBRL, formatPercentBps, splitInstallments, sum } from "@/lib/money";
 import { addMonths } from "@/lib/dates";
 import {
@@ -37,7 +37,9 @@ import {
   SUPPLIER_PAYMENTS,
   SUPPLIER_PAYMENT_HELP,
   SALE_ITEM_DESCRIPTION_MAX,
+  OVER_SOURCES,
   type CommercialModel,
+  type OverSource,
   type SupplierPayment,
 } from "@/lib/constants";
 import { billMonthLabel, billMonthOf, cardPlan } from "@/lib/card-bills";
@@ -60,6 +62,8 @@ type Item = {
   ravCents: number;
   duCents: number;
   overCents: number;
+  /** como o over foi recebido: repasse do fornecedor (padrão) ou pago pelo cliente à agência */
+  overSource: OverSource;
   cardFeeCents: number;
   supplierDueDate: string;
   locator: string;
@@ -113,7 +117,7 @@ export type SaleFormInitial = {
   intermediaryId?: string | null;
   intermediaryCommissionCents?: number;
   commission: { mode: "VALOR"; amountCents: number } | { mode: "PERCENTUAL"; bps: number };
-  items: (Omit<Item, "uid" | keyof SupplierPayFields> & Partial<SupplierPayFields>)[];
+  items: (Omit<Item, "uid" | "overSource" | keyof SupplierPayFields> & Partial<SupplierPayFields> & { overSource?: OverSource })[];
   payments: Payment[];
   passengers: Omit<Passenger, "uid">[];
   people?: ClientRef[]; // pagantes/passageiros já vinculados
@@ -133,6 +137,7 @@ const blankItem = (patch: Partial<Item> = {}): Item => ({
   ravCents: 0,
   duCents: 0,
   overCents: 0,
+  overSource: "FORNECEDOR",
   cardFeeCents: 0,
   supplierDueDate: "",
   locator: "",
@@ -447,6 +452,7 @@ export function SaleForm({
           ravCents: i.ravCents,
           duCents: i.duCents,
           overCents: i.overCents,
+          overSource: i.overSource,
           cardFeeCents: i.commercialModel === "COMISSAO" ? i.cardFeeCents : 0,
           clientDirectCents: i.mixed && i.commercialModel !== "COMISSAO" ? i.clientDirectCents : 0,
           supplierPaidCents: i.supplierPaidCents,
@@ -462,6 +468,17 @@ export function SaleForm({
   const diff = totals.clientPayableCents - planTotal;
   const ravDu = sum(items.map((i) => i.ravCents + i.duCents));
   const over = sum(items.map((i) => i.overCents));
+  // quanto o cliente paga direto aos fornecedores, quanto a agência paga a eles e quanto eles devolvem/repassam à agência
+  const finItems = items.map((i) => ({
+    ...i,
+    costCents: i.commercialModel === "COMISSAO" ? 0 : i.costCents,
+    clientDirectCents: i.mixed && i.commercialModel !== "COMISSAO" ? i.clientDirectCents : 0,
+    supplierPaidCents: i.commercialModel === "COMISSAO" ? null : i.supplierPaidCents,
+  }));
+  const paidDirectBySupplier = sum(finItems.map((i) => (i.commercialModel === "COMISSAO" ? i.priceCents : i.clientDirectCents)));
+  const agencyPaysSuppliers = sum(finItems.map((i) => (i.commercialModel === "COMISSAO" ? 0 : supplierPayableAmount(i))));
+  // modelo Comissão: comissão + RAV/DU − taxa CC que o fornecedor repassa (o over aparece em linha própria)
+  const commissionFromSuppliers = sum(finItems.map((i) => (i.commercialModel === "COMISSAO" ? supplierRemittance(i) - itemOverFromSupplier(i) : 0)));
 
   function generate(target = totals.clientPayableCents, cfg = gen) {
     const lockedRows = payments.filter((p) => initial.locked[p.key]);
@@ -825,7 +842,11 @@ export function SaleForm({
                           );
                         })}
                       </div>
-                      {i.supplierPayment !== "CLIENTE_DIRETO" && (
+                      {mode === "MISTO" && i.costCents > 0 && i.clientDirectCents >= i.costCents ? (
+                        <p className="mt-1 text-xs text-muted">
+                          A agência não paga nada a este fornecedor: o cliente pagou direto a ele o custo inteiro.
+                        </p>
+                      ) : i.supplierPayment !== "CLIENTE_DIRETO" && (
                         <label className="mt-1 flex flex-col gap-1 text-xs text-muted">
                           {mode === "MISTO" ? "Como a agência paga o saldo ao fornecedor" : "Como a agência paga o fornecedor"}
                           <Select value={i.supplierPayment} onChange={(e) => changeSupplierPayment(i, e.target.value as SupplierPayment)} aria-label="Como a agência paga o fornecedor">
@@ -884,6 +905,7 @@ export function SaleForm({
                           <MoneyInput value={i.clientDirectCents} onChange={(vv) => updateItem(i.uid, { clientDirectCents: vv })} />
                         </Field>
                       </div>
+                      <OverFromClientShortcut item={i} agencyPart={Math.max(0, itemCharge(i) - i.clientDirectCents)} error={err(`items.${idx}.overCents`)} onChange={(patch) => updateItem(i.uid, { ...patch, autoRule: false })} />
                       <MixedBalanceNote item={i} />
                       <ClientPaysEditor item={i} expected={i.clientDirectCents} onChange={(clientPayments) => updateItem(i.uid, { clientPayments })} />
                     </div>
@@ -1041,15 +1063,34 @@ export function SaleForm({
                       <Field label="Taxa DU (R$)" hint="cobrada do cliente · receita da agência">
                         <MoneyInput value={i.duCents} onChange={(v) => updateItem(i.uid, { duCents: v })} />
                       </Field>
-                      <Field label="Over / incentivo do fornecedor (R$)" hint={rule && i.autoRule ? `regra do fornecedor: ${formatPercentBps(rule.overBps)}` : "bônus que o fornecedor paga à agência"}>
+                      <Field
+                        label="Over / incentivo (R$)"
+                        error={err(`items.${idx}.overCents`)}
+                        hint={
+                          rule && i.autoRule
+                            ? `regra do fornecedor: ${formatPercentBps(rule.overBps)}`
+                            : i.overSource === "CLIENTE"
+                              ? i.commercialModel === "COMISSAO"
+                                ? "cobrado do cliente pela agência, além do que ele paga ao fornecedor"
+                                : "já está dentro do valor vendido: não soma de novo na receita"
+                              : "bônus que o fornecedor paga à agência (vira a receber dele)"
+                        }
+                      >
                         <MoneyInput value={i.overCents} onChange={(v) => updateItem(i.uid, { overCents: v, autoRule: false })} />
                       </Field>
-                      {i.commercialModel === "COMISSAO" ? (
+                      <Field label="Como o over foi recebido" hint={i.overSource === "CLIENTE" ? "não gera conta a receber do fornecedor" : "gera conta a receber “Over” do fornecedor"}>
+                        <Select value={i.overSource} onChange={(e) => updateItem(i.uid, { overSource: e.target.value as OverSource, autoRule: false })} aria-label="Como o over foi recebido">
+                          {OVER_SOURCES.values.map((v) => (
+                            <option key={v} value={v}>
+                              {OVER_SOURCES.label(v)}
+                            </option>
+                          ))}
+                        </Select>
+                      </Field>
+                      {i.commercialModel === "COMISSAO" && (
                         <Field label="Taxa CC RAV/DU" hint="retida pelo fornecedor (cliente pagou no cartão)" error={err(`items.${idx}.cardFeeCents`)}>
                           <MoneyInput value={i.cardFeeCents} onChange={(v) => updateItem(i.uid, { cardFeeCents: v })} />
                         </Field>
-                      ) : (
-                        <div className="hidden lg:block" />
                       )}
                       <Field label="Operadora / consolidadora" hint="quem fatura o produto, se diferente do fornecedor">
                         <Select value={i.operatorId} onChange={(e) => updateItem(i.uid, { operatorId: e.target.value })}>
@@ -1427,11 +1468,15 @@ export function SaleForm({
             )}
           </div>
           <dl className="space-y-2.5 p-5 text-sm">
-            <Row label="A receber do cliente (agência)" value={formatBRL(totals.clientPayableCents)} />
-            <Row label="Repasses a fornecedores" value={formatBRL(totals.costCents)} />
-            {totals.supplierReceivableCents > 0 && <Row label="A receber de fornecedores" value={formatBRL(totals.supplierReceivableCents)} />}
+            <Row label="Pago pelo cliente à agência" value={formatBRL(totals.clientPayableCents)} />
+            {paidDirectBySupplier > 0 && <Row label="Pago pelo cliente direto ao fornecedor" value={formatBRL(paidDirectBySupplier)} />}
+            {showMargin && <Row label="Custo dos fornecedores" value={formatBRL(totals.costCents)} />}
+            <Row label="Pago pela agência ao fornecedor" value={formatBRL(agencyPaysSuppliers)} />
+            {totals.supplierReceivableCents > 0 && <Row label="Saldo/comissão a receber do fornecedor" value={formatBRL(totals.supplierReceivableCents)} />}
+            {commissionFromSuppliers > 0 && <Row label="Comissão (e RAV/DU) a receber do fornecedor" value={formatBRL(commissionFromSuppliers)} />}
             {ravDu > 0 && <Row label="Taxas RAV/DU" value={formatBRL(ravDu)} />}
-            {showMargin && over > 0 && <Row label="Over (incentivos)" value={formatBRL(over)} />}
+            {showMargin && totals.overSupplierCents > 0 && <Row label="Over do fornecedor (a receber dele)" value={formatBRL(totals.overSupplierCents)} />}
+            {showMargin && totals.overClientCents > 0 && <Row label="Over pago pelo cliente à agência" value={formatBRL(totals.overClientCents)} />}
             {showMargin && totals.supplierBonusCents > 0 && <Row label="Bonificação de fornecedores" value={formatBRL(totals.supplierBonusCents)} />}
             {showMargin && <Row label="Receita da agência" value={formatBRL(totals.agencyRevenueCents)} strong />}
             <Row label="Comissão do vendedor" value={formatBRL(totals.sellerCommissionCents)} />
@@ -1453,7 +1498,8 @@ export function SaleForm({
             <li>• {payments.length} parcela(s) em contas a receber</li>
             <li>• contas a pagar aos fornecedores</li>
             {items.some((i) => i.supplierPayment === "CARTAO_AGENCIA") && <li>• compras no cartão da agência já lançadas nas faturas</li>}
-            {(over > 0 || items.some((i) => i.commercialModel === "COMISSAO")) && <li>• repasses de comissão/over a receber dos fornecedores</li>}
+            {(totals.overSupplierCents > 0 || totals.supplierReceivableCents > 0 || items.some((i) => i.commercialModel === "COMISSAO")) && <li>• comissão, saldo e over a receber dos fornecedores</li>}
+            {totals.overClientCents > 0 && <li>• over pago pelo cliente: entra nas parcelas do cliente, não vira a receber do fornecedor</li>}
             <li>• comissão do vendedor{totals.intermediaryCommissionCents > 0 ? " e do intermediário" : ""}</li>
             <li>• reservas, prévia do contrato e eventos de automação</li>
           </ul>
@@ -1606,6 +1652,42 @@ function ClientPaysEditor({ item: i, onChange, expected = i.priceCents }: { item
   );
 }
 
+/**
+ * "Os dois": atalho logo abaixo de "Pago à agência" para dizer que esse valor (ou parte dele) é OVER cobrado do
+ * cliente. Marcado, o over não soma de novo na receita nem vira conta a receber do fornecedor: continua sendo
+ * recebimento do cliente (parcelas da agência) e aparece como over nos relatórios.
+ */
+function OverFromClientShortcut({ item: i, agencyPart, error, onChange }: { item: Item; agencyPart: number; error?: string; onChange: (patch: Partial<Item>) => void }) {
+  const on = i.overSource === "CLIENTE" && i.overCents > 0;
+  return (
+    <div className="rounded-lg border border-line bg-white px-3 py-2">
+      <label className="flex items-start gap-2 text-[13px] text-slate-700">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          checked={on}
+          disabled={!on && agencyPart <= 0}
+          onChange={(e) => onChange(e.target.checked ? { overSource: "CLIENTE", overCents: agencyPart } : { overSource: "FORNECEDOR", overCents: 0 })}
+        />
+        <span>
+          <b className="font-medium">Este valor é over (cobrado do cliente)</b>
+          <span className="block text-xs text-muted">
+            Marque quando o “pago à agência” for o over cobrado por fora. Ele continua como recebimento do cliente, não é dívida com o fornecedor nem a receber dele, e não soma de novo na receita.
+          </span>
+        </span>
+      </label>
+      {on && (
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          <Field label="Valor do over (R$)" error={error} hint={i.overCents < agencyPart ? `parte do pago à agência (${formatBRL(agencyPart)})` : "igual ao pago à agência"}>
+            <MoneyInput value={i.overCents} onChange={(v) => onChange({ overSource: "CLIENTE", overCents: v })} />
+          </Field>
+          {i.overCents > agencyPart && <p className="self-end pb-2 text-xs text-amber-800">O over passou do valor pago à agência ({formatBRL(agencyPart)}). Confira.</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** MISTO: frase-resumo do que a agência ainda repassa ao fornecedor (ou tem a receber dele). */
 function MixedBalanceNote({ item: i }: { item: Item }) {
   const charge = itemCharge(i);
@@ -1631,7 +1713,7 @@ function MixedBalanceNote({ item: i }: { item: Item }) {
         </>
       ) : surplus > 0 ? (
         <>
-          O fornecedor devolve <b className="tabular">{formatBRL(surplus)}</b> à agência (o cliente pagou a ele mais que o custo).
+          A agência não paga nada ao fornecedor. O fornecedor devolve <b className="tabular">{formatBRL(surplus)}</b> à agência (comissão/saldo: o cliente pagou a ele mais que o custo).
         </>
       ) : (
         "A agência não repassa nada: o cliente cobriu todo o custo direto."

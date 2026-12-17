@@ -110,7 +110,7 @@ export async function listForReview(ctx: Ctx, f: { from: string; to: string; sup
     include: {
       client: { select: { name: true } },
       seller: { select: { name: true } },
-      items: { select: { supplierCommissionCents: true, overCents: true, commercialModel: true, supplier: { select: { name: true } }, operator: { select: { name: true } } } },
+      items: { select: { supplierCommissionCents: true, overCents: true, overSource: true, commercialModel: true, supplier: { select: { name: true } }, operator: { select: { name: true } } } },
       receivables: { where: { origin: { in: ["COMISSAO_FORNECEDOR"] }, status: { not: "CANCELADO" } }, select: { amountCents: true } },
     },
     orderBy: { saleDate: "asc" },
@@ -126,6 +126,8 @@ export async function listForReview(ctx: Ctx, f: { from: string; to: string; sup
     grossCents: s.grossCents,
     commissionCents: sum(s.items.map((i) => i.supplierCommissionCents)),
     overCents: sum(s.items.map((i) => i.overCents)),
+    /** parte do over que o cliente pagou à agência (não vem do fornecedor) */
+    overClientCents: sum(s.items.map((i) => (i.overSource === "CLIENTE" ? i.overCents : 0))),
     toReceiveCents: sum(s.receivables.map((r) => r.amountCents)),
     reviewedAt: s.reviewedAt,
   }));
@@ -137,6 +139,7 @@ export async function listForReview(ctx: Ctx, f: { from: string; to: string; sup
       pending: rows.filter((r) => !r.reviewedAt).length,
       commissionCents: sum(rows.map((r) => r.commissionCents)),
       overCents: sum(rows.map((r) => r.overCents)),
+      overClientCents: sum(rows.map((r) => r.overClientCents)),
       toReceiveCents: sum(rows.map((r) => r.toReceiveCents)),
     },
   };
@@ -378,7 +381,7 @@ export async function decendialReconciliation(ctx: Ctx, supplierId: string | und
     decendios(month).map(async (d) => {
       const items = await prisma.saleItem.findMany({
         where: { companyId: ctx.companyId, OR: [{ supplierId: sup.id }, { operatorId: sup.id }], sale: { status: confirmed, saleDate: { gte: d.from, lte: d.to } } },
-        select: { priceCents: true, costCents: true, supplierCommissionCents: true, overCents: true, ravCents: true, duCents: true, saleId: true },
+        select: { priceCents: true, costCents: true, supplierCommissionCents: true, overCents: true, overSource: true, ravCents: true, duCents: true, saleId: true },
       });
       const state = t < d.from ? "FUTURO" : t <= d.to ? "EM_ANDAMENTO" : t < d.due ? "FECHADO" : "VENCIDO";
       return {
@@ -389,7 +392,8 @@ export async function decendialReconciliation(ctx: Ctx, supplierId: string | und
         soldCents: sum(items.map((i) => i.priceCents + i.ravCents + i.duCents)),
         costCents: sum(items.map((i) => i.costCents)),
         commissionCents: sum(items.map((i) => i.supplierCommissionCents)),
-        overCents: sum(items.map((i) => i.overCents)),
+        // só o over que o fornecedor repassa (o pago pelo cliente à agência não é cobrado do fornecedor)
+        overCents: sum(items.map((i) => (i.overSource === "CLIENTE" ? 0 : i.overCents))),
       };
     }),
   );

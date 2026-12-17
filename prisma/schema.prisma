@@ -328,6 +328,7 @@ model SaleItem {
   ravCents                     Int               @default(0) // taxa RAV cobrada do cliente (receita da agência)
   duCents                      Int               @default(0) // taxa DU cobrada do cliente (receita da agência)
   overCents                    Int               @default(0) // incentivo (over) pago pelo fornecedor
+  overSource                   String            @default("FORNECEDOR") // como o over foi recebido: FORNECEDOR (repasse, vira a receber) | CLIENTE (pago pelo cliente à agência; já está no valor vendido)
   cardFeeCents                 Int               @default(0) // taxa CC RAV/DU retida pelo fornecedor (cliente pagou direto no cartão)
   supplierDueDate              String? // vencimento do repasse / recebimento da comissão; no cartão da agência é a data da compra; à vista, a data do pagamento
   supplierPayment              String            @default("FATURADO") // como a agência paga o fornecedor: CLIENTE_DIRETO | FATURADO | CARTAO_AGENCIA | A_VISTA

@@ -45,7 +45,13 @@ export default async function ReviewPage({ searchParams }: { searchParams: Searc
       <section className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard label="Vendas no mês" value={String(d.stats.count)} icon={ClipboardCheck} hint={`${d.stats.reviewed} conferidas · ${d.stats.pending} pendentes`} />
         <KpiCard label="Comissões de fornecedores" value={formatBRL(d.stats.commissionCents)} icon={Coins} tone="violet" hint={wm.label} />
-        <KpiCard label="Over" value={formatBRL(d.stats.overCents)} icon={Sparkles} tone="amber" />
+        <KpiCard
+          label="Over"
+          value={formatBRL(d.stats.overCents)}
+          icon={Sparkles}
+          tone="amber"
+          hint={d.stats.overClientCents > 0 ? `${formatBRL(d.stats.overCents - d.stats.overClientCents)} do fornecedor · ${formatBRL(d.stats.overClientCents)} pago pelo cliente` : "repasse dos fornecedores"}
+        />
         <KpiCard label="A receber de fornecedores" value={formatBRL(d.stats.toReceiveCents)} icon={ArrowDownToLine} tone="green" hint="comissão + over + RAV/DU" />
       </section>
       <Card>
@@ -100,7 +106,10 @@ export default async function ReviewPage({ searchParams }: { searchParams: Searc
                     {formatBRL(r.grossCents)}
                   </Td>
                   <Td align="right">{formatBRL(r.commissionCents)}</Td>
-                  <Td align="right">{formatBRL(r.overCents)}</Td>
+                  <Td align="right">
+                    {formatBRL(r.overCents)}
+                    {r.overClientCents > 0 && <span className="block text-[11px] text-muted">{formatBRL(r.overClientCents)} do cliente</span>}
+                  </Td>
                   <Td align="right">{formatBRL(r.toReceiveCents)}</Td>
                   <Td>
                     {canManage ? (

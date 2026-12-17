@@ -14,6 +14,7 @@ import {
   SUPPLIER_PAYMENTS,
   SUPPLIER_CASH_METHODS,
   SALE_ITEM_DESCRIPTION_MAX,
+  OVER_SOURCES,
 } from "@/lib/constants";
 import { normalizeSupplierPayment } from "@/lib/finance";
 import { CLIENT_PAY_METHOD_VALUES, CLIENT_PAYMENTS_MAX } from "@/lib/client-pay";
@@ -64,6 +65,8 @@ export const saleItemSchema = z.object({
   ravCents: cents.default(0),
   duCents: cents.default(0),
   overCents: cents.default(0),
+  // como o over foi recebido (sem o campo: repasse do fornecedor, como sempre foi)
+  overSource: z.enum(OVER_SOURCES.values).optional().nullable(),
   cardFeeCents: cents.default(0),
   // Como a agência paga o fornecedor (sem o campo, sai do modelo comercial: ver normalizeSupplierPayment)
   supplierPayment: z.enum(SUPPLIER_PAYMENTS.values).optional().nullable(),

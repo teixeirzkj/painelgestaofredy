@@ -3,7 +3,7 @@ import { assertCan, can, today, type Ctx } from "../context";
 import { AppError } from "../errors";
 import { audit } from "../audit";
 import { saleInputSchema, refundSchema, paySupplierSchema, type SaleParsed } from "./schemas";
-import { agencyPayableToSupplier, calculateSale, entryStatus, settlementPrincipal, supplierPayableAmount, supplierPayableMethod, supplierReceivableCents, supplierRemittance, validateSaleFinancials, type SellerCommissionRule } from "@/lib/finance";
+import { agencyPayableToSupplier, calculateSale, itemClientDirect, itemOverFromClient, itemOverFromSupplier, entryStatus, settlementPrincipal, supplierPayableAmount, supplierPayableMethod, supplierReceivableCents, supplierRemittance, validateSaleFinancials, type SellerCommissionRule } from "@/lib/finance";
 import { PRODUCT_TYPES, REFUND_KINDS, type CommercialModel } from "@/lib/constants";
 import { addDays, addMonths, startOfMonth } from "@/lib/dates";
 import { applyBps, sum } from "@/lib/money";
@@ -158,6 +158,7 @@ function supplierPaymentData(i: SaleParsed["items"][number]) {
     clientDirectCents: i.clientDirectCents,
     supplierPaidCents: i.supplierPaidCents,
     supplierRefundDueDate: i.supplierRefundDueDate,
+    overSource: i.overSource,
   };
 }
 
@@ -998,6 +999,7 @@ export async function duplicateSale(ctx: Ctx, id: string) {
       ravCents: i.ravCents,
       duCents: i.duCents,
       overCents: i.overCents,
+      overSource: i.overSource as "FORNECEDOR" | "CLIENTE",
       cardFeeCents: i.cardFeeCents,
       supplierPayment: i.supplierPayment as SaleParsed["items"][number]["supplierPayment"],
       supplierPayMethod: i.supplierPayMethod,
@@ -1183,6 +1185,7 @@ async function refreshSaleTotals(tx: Tx, ctx: Ctx, saleId: string) {
       ravCents: i.ravCents,
       duCents: i.duCents,
       overCents: i.overCents,
+      overSource: i.overSource,
       cardFeeCents: i.cardFeeCents,
       clientDirectCents: i.clientDirectCents,
       supplierPaidCents: i.supplierPaidCents,
@@ -1315,8 +1318,24 @@ export async function getSale(ctx: Ctx, id: string) {
           ).map((r) => r.autoKey!.slice(CARD_AUTO_PREFIX.length)),
         )
       : new Set<string>();
+  // Para onde vai cada valor da venda (rótulos da tela): quem pagou a quem, e o que o fornecedor deve à agência.
+  const fin = sale.items.map(finItem);
+  const flow = {
+    paidToAgencyCents: sale.clientPayableCents,
+    paidDirectToSupplierCents: sum(fin.map((i) => (i.commercialModel === "COMISSAO" ? i.priceCents : itemClientDirect(i)))),
+    ...(showMargin
+      ? {
+          agencyPaysSupplierCents: sum(fin.map((i) => (i.commercialModel === "COMISSAO" ? 0 : supplierPayableAmount(i)))),
+          supplierBalanceCents: sum(fin.map((i) => supplierReceivableCents(i))),
+          supplierCommissionCents: sum(fin.map((i) => (i.commercialModel === "COMISSAO" ? supplierRemittance(i) - itemOverFromSupplier(i) : 0))),
+          overSupplierCents: sum(fin.map(itemOverFromSupplier)),
+          overClientCents: sum(fin.map(itemOverFromClient)),
+        }
+      : { agencyPaysSupplierCents: null, supplierBalanceCents: null, supplierCommissionCents: null, overSupplierCents: null, overClientCents: null }),
+  };
   return {
     ...sale,
+    flow,
     costCents: showMargin ? sale.costCents : null,
     grossProfitCents: showMargin ? sale.grossProfitCents : null,
     marginBps: showMargin ? sale.marginBps : null,
