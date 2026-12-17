@@ -6,7 +6,6 @@ import { createTrip, getTrip, linkSaleToTrip } from "@/server/services/trips";
 import {
   applySignatureCallback,
   cancelContract,
-  createSuggestedTemplates,
   effectiveContract,
   generateTripContract,
   getContract,
@@ -24,13 +23,14 @@ import { setAutomationEnabled } from "@/server/services/automations";
 import { sendContractToZapSign, syncZapSignDocument } from "@/server/services/zapsign";
 import type { Ctx } from "@/server/context";
 import { formatBRL } from "@/lib/money";
-import { exampleSale, makeCompany } from "./helpers";
+import { createLegacyTemplates, exampleSale, makeCompany } from "./helpers";
 
 type Env = Awaited<ReturnType<typeof makeCompany>> & { hotel: { id: string }; seguradora: { id: string } };
 
 async function setup(name: string): Promise<Env> {
   const env = await makeCompany(name);
-  await createSuggestedTemplates(env.admin);
+  // fluxo do contrato da viagem com os modelos em texto (o Recibo + Contrato tem testes próprios)
+  await createLegacyTemplates(env.company.id);
   const hotel = await prisma.supplier.create({ data: { companyId: env.company.id, name: "Hotel Mar Azul", category: "HOTEL" } });
   const seguradora = await prisma.supplier.create({ data: { companyId: env.company.id, name: "Seguros Bem", category: "OUTROS" } });
   return { ...env, hotel, seguradora };

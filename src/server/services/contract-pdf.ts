@@ -2,7 +2,11 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont } from "pdf-lib";
 import { assertCan, type Ctx } from "@/server/context";
 import { AppError } from "@/server/errors";
+import { prisma } from "@/server/db";
+import { readStoredFile } from "@/server/storage";
+import { parseContractDoc } from "@/lib/contract-doc";
 import { contractLabel, getContract } from "./contracts";
+import { contractDocPdf } from "./contract-pdf-doc";
 
 const ISSUED = ["AGUARDANDO_ENVIO", "ENVIADO", "ASSINADO"];
 
@@ -50,6 +54,15 @@ export async function contractPdf(ctx: Ctx, id: string) {
   if (!c.content) throw new AppError("Contrato não encontrado.", "NOT_FOUND");
   const label = contractLabel(c);
   if (!ISSUED.includes(c.status)) throw new AppError("Emita o contrato antes de baixar ou enviar.", "CONFLICT");
+  const fileName = `Contrato ${label} - ${c.sale.client.name}.pdf`;
+
+  // Recibo + Contrato: layout próprio (o texto corrido fica só para a ZapSign e o histórico)
+  const doc = parseContractDoc(c.documentJson);
+  if (doc) {
+    const company = await prisma.company.findUnique({ where: { id: ctx.companyId }, select: { logoKey: true } });
+    const logo = company?.logoKey ? await readStoredFile(company.logoKey).catch(() => null) : null;
+    return { bytes: await contractDocPdf(doc, { title: `Recibo e Contrato ${label}`, logo }), fileName };
+  }
 
   const pdf = await PDFDocument.create();
   pdf.setTitle(`Contrato ${label}`);
@@ -74,5 +87,5 @@ export async function contractPdf(ctx: Ctx, id: string) {
     const t = latin(`${label} - página ${i + 1} de ${pages.length}`);
     p.drawText(t, { x: W - M - font.widthOfTextAtSize(t, 8), y: M / 2, size: 8, font, color: rgb(0.45, 0.48, 0.55) });
   });
-  return { bytes: await pdf.save(), fileName: `Contrato ${label} - ${c.sale.client.name}.pdf` };
+  return { bytes: await pdf.save(), fileName };
 }

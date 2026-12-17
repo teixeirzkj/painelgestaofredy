@@ -168,6 +168,7 @@ const profileSchema = z.object({
   contactEmail: z.string().trim().max(150).optional().nullable().transform((v) => v || null),
   contactPhone: z.string().trim().max(30).optional().nullable().transform((v) => v || null),
   address: z.string().trim().max(300).optional().nullable().transform((v) => v || null),
+  website: z.string().trim().max(150).optional().nullable().transform((v) => v || null),
   responsibleName: z.string().trim().max(150).optional().nullable().transform((v) => v || null),
   responsibleDocument: z.string().trim().max(20).optional().nullable().transform((v) => v || null),
   responsibleRole: z.string().trim().max(80).optional().nullable().transform((v) => v || null),

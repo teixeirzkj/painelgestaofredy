@@ -86,6 +86,7 @@ type Profile = {
   contactEmail: string;
   contactPhone: string;
   address: string;
+  website: string;
   responsibleName: string;
   responsibleDocument: string;
   responsibleRole: string;
@@ -123,6 +124,9 @@ export function CompanyProfileForm({ initial }: { initial: Profile }) {
       </Field>
       <Field label="Endereço">
         <Input value={f.address} onChange={set("address")} />
+      </Field>
+      <Field label="Site" hint="Sai no cabeçalho do recibo e do contrato.">
+        <Input value={f.website} onChange={set("website")} placeholder="Ex.: www.suaagencia.com.br" />
       </Field>
       <p className="pt-2 text-xs font-semibold uppercase tracking-[0.1em] text-muted sm:col-span-2">Responsável legal (assina os contratos)</p>
       <Field label="Nome">

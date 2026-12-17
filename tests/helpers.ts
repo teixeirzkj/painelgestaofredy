@@ -1,6 +1,13 @@
 import { prisma } from "@/server/db";
 import { loadContext, type Ctx } from "@/server/context";
 import { newKey } from "@/lib/utils";
+import { SUGGESTED_TEMPLATES, SUGGESTED_TEMPLATE_BODY } from "@/server/services/contract-defaults";
+
+/** Modelos de contrato antigos (texto livre, um por produto): testes do fluxo que continua valendo para quem não ativou o Recibo + Contrato. */
+export async function createLegacyTemplates(companyId: string) {
+  for (const t of SUGGESTED_TEMPLATES)
+    await prisma.contractTemplate.create({ data: { companyId, name: t.name, productType: t.productType, body: SUGGESTED_TEMPLATE_BODY, clauses: t.clauses } });
+}
 
 /**
  * Agência de teste. Por padrão o vendedor tem a opção "Vendedor vê todos os clientes" (configurável na agência),

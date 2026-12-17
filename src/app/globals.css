@@ -92,4 +92,14 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
   .no-print { display: none !important; }
   body { background: #fff; }
   .print-area { box-shadow: none !important; border: none !important; padding: 0 !important; }
+  /* Recibo + Contrato: cabeçalho/rodapé de cada parte em toda página, contrato começa em página nova,
+     linhas de tabela e assinaturas não são cortadas */
+  .doc-sheet { page: recibo-contrato; }
+  .doc-section > thead { display: table-header-group; }
+  .doc-section > tfoot { display: table-footer-group; }
+  .doc-break { break-before: page; }
+  .doc-table tr, .doc-avoid { break-inside: avoid; }
+  .doc-table thead { display: table-header-group; }
+  .doc-keep { break-after: avoid; }
 }
+@page recibo-contrato { size: A4; margin: 12mm 12mm 14mm; }

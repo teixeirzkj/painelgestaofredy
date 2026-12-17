@@ -52,6 +52,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Sea
                     contactEmail: s.company.contactEmail ?? "",
                     contactPhone: s.company.contactPhone ?? "",
                     address: s.company.address ?? "",
+                    website: s.company.website ?? "",
                     responsibleName: s.company.responsibleName ?? "",
                     responsibleDocument: s.company.responsibleDocument ?? "",
                     responsibleRole: s.company.responsibleRole ?? "",
