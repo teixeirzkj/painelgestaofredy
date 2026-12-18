@@ -186,7 +186,7 @@ export const generateTripContractAction = async (tripId: string) => act((ctx) =>
 export const splitTripContractAction = async (id: string) => act((ctx) => contracts.splitTripContract(ctx, id), "Contrato separado por venda.");
 export const saveTemplateAction = async (id: string | null, input: unknown) => act((ctx) => contracts.saveTemplate(ctx, id, input), "Modelo salvo.");
 export const createSuggestedTemplatesAction = async () => act((ctx) => contracts.createSuggestedTemplates(ctx), "Modelo Recibo + Contrato criado. Revise o texto com o jurídico da agência.");
-export const enableReciboContratoAction = async (input: unknown) => act((ctx) => contracts.enableReciboContrato(ctx, input), "Modelo Recibo + Contrato ativado. As prévias ainda não emitidas já usam o formato novo.");
+export const enableReciboContratoAction = async (input: unknown) => act((ctx) => contracts.enableReciboContrato(ctx, input), "Pronto! O Recibo + Contrato está ativo. Os contratos ainda não emitidos passam para o formato novo quando você abrir cada um.");
 export const saveContractOverridesAction = async (id: string, input: unknown) => act((ctx) => contracts.saveContractOverrides(ctx, id, input), "Texto desta venda ajustado. Confira a prévia e emita de novo.");
 export const resetContractOverridesAction = async (id: string) => act((ctx) => contracts.resetContractOverrides(ctx, id), "Contrato voltou ao modelo da agência.");
 export const deleteClientDocumentAction = async (id: string) => act((ctx) => finance.deleteClientDocument(ctx, id), "Documento removido.");

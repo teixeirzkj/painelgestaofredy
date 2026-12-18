@@ -965,44 +965,31 @@ async function createReciboTemplate(tx: Tx, companyId: string, foroCidade = "") 
  * Contratos emitidos, enviados ou assinados não mudam.
  */
 /**
- * Refaz as prévias ainda não emitidas FORA da transação do modelo: cada contrato na sua própria transação
- * curta e com limite de tempo. No Worker (Postgres remoto) refazer dezenas de prévias numa transação só
- * estourava o tempo da transação e a ativação falhava inteira ("Erro inesperado").
- * O que não couber no tempo (ou falhar) fica marcado como desatualizado: a prévia é refeita ao abrir/atualizar.
+ * Ao ativar um modelo novo NÃO refazemos as prévias na mesma requisição: no Worker (Postgres remoto, uma conexão
+ * por requisição) refazer dezenas de prévias estourava o tempo/derrubava a conexão e o botão dava "Erro inesperado".
+ * Cada prévia ainda não emitida é refeita sozinha quando o contrato é aberto (ensureCurrentPreview).
  */
-async function refreshPreviews(companyId: string, budgetMs = 15_000) {
-  const open = await prisma.contract.findMany({
-    where: { companyId, status: { in: ["NAO_GERADO", "EM_PREPARACAO"] } },
-    select: { id: true, saleId: true, tripId: true },
-    orderBy: { updatedAt: "desc" },
-  });
-  const started = Date.now();
-  let refreshed = 0;
-  const pending: string[] = [];
-  for (const c of open) {
-    if (Date.now() - started > budgetMs) {
-      pending.push(c.id);
-      continue;
-    }
-    try {
-      await prisma.$transaction(
-        async (tx) => {
-          if (c.tripId) await renderTripContract(tx, companyId, c.id);
-          else {
-            const sale = await loadSaleForContract(tx, companyId, c.saleId);
-            if (sale && sale.status !== "CANCELADA") await prepareSaleContractNow(tx, companyId, sale);
-          }
-        },
-        { timeout: 20_000, maxWait: 10_000 },
-      );
-      refreshed++;
-    } catch (err) {
-      console.error("refreshPreviews: contrato", c.id, err);
-      pending.push(c.id);
-    }
+async function countOpenPreviews(companyId: string) {
+  return prisma.contract.count({ where: { companyId, status: { in: ["NAO_GERADO", "EM_PREPARACAO"] } } });
+}
+
+/**
+ * Contrato ainda não emitido aberto depois que a agência passou a usar o Recibo + Contrato: refaz a prévia
+ * no formato novo, só deste contrato (rápido). Falhou? Segue com a prévia antiga; o botão "Atualizar prévia" continua lá.
+ */
+export async function ensureCurrentPreview(ctx: Ctx, id: string, by: "contract" | "sale" = "contract") {
+  try {
+    const c = await prisma.contract.findFirst({
+      where: { ...(by === "sale" ? { saleId: id } : { id }), companyId: ctx.companyId, status: { in: ["NAO_GERADO", "EM_PREPARACAO"] } },
+      select: { id: true, tripId: true, saleId: true, templateId: true, template: { select: { format: true } } },
+    });
+    if (!c || c.template?.format === RECIBO_CONTRATO) return;
+    const hasRecibo = await prisma.contractTemplate.count({ where: { companyId: ctx.companyId, format: RECIBO_CONTRATO, active: true } });
+    if (!hasRecibo) return;
+    await prisma.$transaction((tx) => rerenderContract(tx, ctx, c), { timeout: 20_000, maxWait: 10_000 });
+  } catch (err) {
+    console.error("ensureCurrentPreview", id, err);
   }
-  if (pending.length) await prisma.contract.updateMany({ where: { companyId, id: { in: pending } }, data: { outdated: true } });
-  return { refreshed, pending: pending.length };
 }
 
 /**
@@ -1017,8 +1004,7 @@ export async function createSuggestedTemplates(ctx: Ctx) {
     await createReciboTemplate(tx, ctx.companyId);
     await audit(tx, ctx, "modelo_contrato.sugeridos_criados", "ContractTemplate", null, { quantidade: 1, formato: RECIBO_CONTRATO });
   });
-  const r = await refreshPreviews(ctx.companyId);
-  return { created: 1, refreshed: r.refreshed, pending: r.pending };
+  return { created: 1, pending: await countOpenPreviews(ctx.companyId) };
 }
 
 /**
@@ -1035,6 +1021,5 @@ export async function enableReciboContrato(ctx: Ctx, raw: unknown = {}) {
     await audit(tx, ctx, "modelo_contrato.recibo_contrato_ativado", "ContractTemplate", created.id, { foroCidade });
     return created;
   });
-  const r = await refreshPreviews(ctx.companyId);
-  return { id: t.id, refreshed: r.refreshed, pending: r.pending };
+  return { id: t.id, pending: await countOpenPreviews(ctx.companyId) };
 }

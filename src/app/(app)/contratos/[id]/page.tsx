@@ -3,7 +3,7 @@ import { Download } from "lucide-react";
 import { orNotFound } from "@/server/page-helpers";
 import { requirePageContext } from "@/server/auth";
 import { can } from "@/server/context";
-import { contractNeverSent, getContract } from "@/server/services/contracts";
+import { contractNeverSent, ensureCurrentPreview, getContract } from "@/server/services/contracts";
 import { Card, CardHeader, Notice, PageHeader } from "@/components/ui";
 import { ContractStatusBadge } from "@/components/status";
 import { formatDateTime } from "@/lib/dates";
@@ -22,6 +22,7 @@ export const metadata = { title: "Contrato" };
 export default async function ContractPage({ params }: { params: Params }) {
   const ctx = await requirePageContext("contracts.manage");
   const { id } = await params;
+  await ensureCurrentPreview(ctx, id);
   const c = await orNotFound(getContract(ctx, id));
   const missing = JSON.parse(c.missingFieldsJson) as string[];
   const isTrip = !!c.tripId && !!c.trip;

@@ -7,7 +7,7 @@ import { saveAccount } from "@/server/services/finance";
 import { saveFlight } from "@/server/services/flights";
 import { createTrip } from "@/server/services/trips";
 import {
-  enableReciboContrato,
+  enableReciboContrato, ensureCurrentPreview,
   getContract,
   issueContract,
   refreshContract,
@@ -335,7 +335,9 @@ describe("agência que já tinha modelos em texto", () => {
     // a agência não pode ajustar o texto por venda no modelo antigo
     await expect(saveContractOverrides(env.admin, c2.id, { observacoes: "x" })).rejects.toThrow(/modelo antigo/);
     const r = await enableReciboContrato(env.admin, { foroCidade: "Curitiba/PR" });
-    expect(r.refreshed).toBe(1);
+    expect(r.pending).toBe(1); // só a prévia não emitida; ela muda de formato ao abrir
+    await ensureCurrentPreview(env.admin, c2.id);
+    await ensureCurrentPreview(env.admin, c1.id); // emitido: não muda
     const a1 = await prisma.contract.findUniqueOrThrow({ where: { id: c1.id } });
     const a2 = await prisma.contract.findUniqueOrThrow({ where: { id: c2.id } });
     expect(a1.content).toBe(issued.content);

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { orNotFound } from "@/server/page-helpers";
 import { FileSignature, ExternalLink, Package, Users, Wallet, Building2, History, Paperclip, Plane, UserRound, Check, CircleDashed, Bus, Webhook, ShieldCheck, PlaneTakeoff } from "lucide-react";
 import { requirePageContext } from "@/server/auth";
+import { ensureCurrentPreview } from "@/server/services/contracts";
 import { can, today } from "@/server/context";
 import { getSale, getSaleAudit } from "@/server/services/sales";
 import { contractNeverSent, effectiveContract } from "@/server/services/contracts";
@@ -108,6 +109,8 @@ function supplierPaymentText(i: {
 export default async function SalePage({ params }: { params: Params }) {
   const ctx = await requirePageContext();
   const { id } = await params;
+  // contrato ainda não emitido: passa para o modelo atual da agência (ex.: Recibo + Contrato) ao abrir a venda
+  await ensureCurrentPreview(ctx, id, "sale");
   const [s, history, suppliers, accounts] = await orNotFound(
     Promise.all([getSale(ctx, id), getSaleAudit(ctx, id), can(ctx, "finance.manage") ? supplierOptions(ctx) : Promise.resolve([]), can(ctx, "finance.manage") ? listAccounts(ctx) : Promise.resolve([])]),
   );
