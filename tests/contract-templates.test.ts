@@ -15,7 +15,7 @@ describe("modelos de contrato sugeridos", () => {
     const s = await createSale(env.admin, exampleSale(env.client.id, env.supplier.id));
     expect((await prisma.contract.findFirstOrThrow({ where: { saleId: s.id } })).status).toBe("NAO_GERADO");
     const r = await createSuggestedTemplates(env.admin);
-    expect(r).toEqual({ created: 1, refreshed: 1 });
+    expect(r).toEqual({ created: 1, refreshed: 1, pending: 0 });
     const c = await prisma.contract.findFirstOrThrow({ where: { saleId: s.id } });
     expect(c.status).toBe("EM_PREPARACAO");
     expect(c.content).toContain(env.client.name);

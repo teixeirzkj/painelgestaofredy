@@ -964,16 +964,45 @@ async function createReciboTemplate(tx: Tx, companyId: string, foroCidade = "") 
  * Refaz as prévias que ainda não foram emitidas (não geradas ou em preparação) com o modelo atual.
  * Contratos emitidos, enviados ou assinados não mudam.
  */
-async function refreshPreviews(tx: Tx, companyId: string) {
-  const open = await tx.contract.findMany({ where: { companyId, status: { in: ["NAO_GERADO", "EM_PREPARACAO"] } }, select: { id: true, saleId: true, tripId: true } });
+/**
+ * Refaz as prévias ainda não emitidas FORA da transação do modelo: cada contrato na sua própria transação
+ * curta e com limite de tempo. No Worker (Postgres remoto) refazer dezenas de prévias numa transação só
+ * estourava o tempo da transação e a ativação falhava inteira ("Erro inesperado").
+ * O que não couber no tempo (ou falhar) fica marcado como desatualizado: a prévia é refeita ao abrir/atualizar.
+ */
+async function refreshPreviews(companyId: string, budgetMs = 15_000) {
+  const open = await prisma.contract.findMany({
+    where: { companyId, status: { in: ["NAO_GERADO", "EM_PREPARACAO"] } },
+    select: { id: true, saleId: true, tripId: true },
+    orderBy: { updatedAt: "desc" },
+  });
+  const started = Date.now();
+  let refreshed = 0;
+  const pending: string[] = [];
   for (const c of open) {
-    if (c.tripId) await renderTripContract(tx, companyId, c.id);
-    else {
-      const sale = await loadSaleForContract(tx, companyId, c.saleId);
-      if (sale && sale.status !== "CANCELADA") await prepareSaleContractNow(tx, companyId, sale);
+    if (Date.now() - started > budgetMs) {
+      pending.push(c.id);
+      continue;
+    }
+    try {
+      await prisma.$transaction(
+        async (tx) => {
+          if (c.tripId) await renderTripContract(tx, companyId, c.id);
+          else {
+            const sale = await loadSaleForContract(tx, companyId, c.saleId);
+            if (sale && sale.status !== "CANCELADA") await prepareSaleContractNow(tx, companyId, sale);
+          }
+        },
+        { timeout: 20_000, maxWait: 10_000 },
+      );
+      refreshed++;
+    } catch (err) {
+      console.error("refreshPreviews: contrato", c.id, err);
+      pending.push(c.id);
     }
   }
-  return open.length;
+  if (pending.length) await prisma.contract.updateMany({ where: { companyId, id: { in: pending } }, data: { outdated: true } });
+  return { refreshed, pending: pending.length };
 }
 
 /**
@@ -982,14 +1011,14 @@ async function refreshPreviews(tx: Tx, companyId: string) {
  */
 export async function createSuggestedTemplates(ctx: Ctx) {
   assertCan(ctx, "settings.manage");
-  return prisma.$transaction(async (tx) => {
+  await prisma.$transaction(async (tx) => {
     if (await tx.contractTemplate.count({ where: { companyId: ctx.companyId } }))
       throw new AppError("A agência já tem modelos de contrato. Edite os existentes ou crie um novo.", "CONFLICT");
     await createReciboTemplate(tx, ctx.companyId);
     await audit(tx, ctx, "modelo_contrato.sugeridos_criados", "ContractTemplate", null, { quantidade: 1, formato: RECIBO_CONTRATO });
-    const refreshed = await refreshPreviews(tx, ctx.companyId);
-    return { created: 1, refreshed };
   });
+  const r = await refreshPreviews(ctx.companyId);
+  return { created: 1, refreshed: r.refreshed, pending: r.pending };
 }
 
 /**
@@ -999,12 +1028,13 @@ export async function createSuggestedTemplates(ctx: Ctx) {
 export async function enableReciboContrato(ctx: Ctx, raw: unknown = {}) {
   assertCan(ctx, "settings.manage");
   const { foroCidade } = z.object({ foroCidade: z.string().trim().max(120).default("") }).parse(raw ?? {});
-  return prisma.$transaction(async (tx) => {
+  const t = await prisma.$transaction(async (tx) => {
     if (await tx.contractTemplate.count({ where: { companyId: ctx.companyId, format: RECIBO_CONTRATO } }))
       throw new AppError("A agência já tem o modelo Recibo + Contrato. Edite o modelo existente.", "CONFLICT");
-    const t = await createReciboTemplate(tx, ctx.companyId, foroCidade);
-    await audit(tx, ctx, "modelo_contrato.recibo_contrato_ativado", "ContractTemplate", t.id, { foroCidade });
-    const refreshed = await refreshPreviews(tx, ctx.companyId);
-    return { id: t.id, refreshed };
+    const created = await createReciboTemplate(tx, ctx.companyId, foroCidade);
+    await audit(tx, ctx, "modelo_contrato.recibo_contrato_ativado", "ContractTemplate", created.id, { foroCidade });
+    return created;
   });
+  const r = await refreshPreviews(ctx.companyId);
+  return { id: t.id, refreshed: r.refreshed, pending: r.pending };
 }
