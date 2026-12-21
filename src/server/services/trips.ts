@@ -3,7 +3,7 @@
  * (ex.: aéreo hoje, hotel na semana seguinte, seguro depois).
  * As datas e a situação são derivadas das vendas vinculadas; a comissão continua por venda.
  */
-import { prisma, Prisma } from "../db";
+import { prisma, Prisma, type Tx } from "../db";
 import { assertCan, can, today, type Ctx } from "../context";
 import { AppError } from "../errors";
 import { audit } from "../audit";
@@ -146,8 +146,10 @@ export async function getTrip(ctx: Ctx, id: string) {
   };
 }
 
-async function nextNumber(companyId: string) {
-  const last = await prisma.trip.findFirst({ where: { companyId }, orderBy: { number: "desc" }, select: { number: true } });
+// Lê pela transação (tx): no Worker há uma conexão só, e uma consulta pelo `prisma` aqui dentro esperava a conexão presa
+// na própria transação até estourar o tempo (P2028) e criar viagem terminava em "Erro inesperado".
+async function nextNumber(tx: Tx, companyId: string) {
+  const last = await tx.trip.findFirst({ where: { companyId }, orderBy: { number: "desc" }, select: { number: true } });
   return (last?.number ?? 0) + 1;
 }
 
@@ -159,7 +161,7 @@ export async function createTrip(ctx: Ctx, raw: unknown) {
   });
   if (!client) throw new AppError("Cliente não encontrado.");
   return prisma.$transaction(async (tx) => {
-    const number = await nextNumber(ctx.companyId);
+    const number = await nextNumber(tx, ctx.companyId);
     const code = `VG-${today(ctx).slice(0, 4)}-${String(number).padStart(4, "0")}`;
     const trip = await tx.trip.create({ data: { ...d, companyId: ctx.companyId, number, code } });
     if (!client.ownerId) await tx.client.update({ where: { id: client.id }, data: { ownerId: ctx.userId } });

@@ -288,6 +288,14 @@ type Desired = {
 const money = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
 /**
+ * Limite das transações de venda (criar/confirmar, editar, cancelar, pagar fornecedor). O padrão do Prisma (5 s)
+ * não cabe no Worker: cada uma é uma transação só com 55 a 100 comandos em série (lançamentos, compras no cartão,
+ * reservas, prévia do contrato), e cada comando paga a ida e volta até o banco. Passando de 5 s a transação é
+ * desfeita (P2028) e o usuário vê "Erro inesperado" (causa provável da V-2026-0904, Azul Viagens, 19/12/2026).
+ */
+export const SALE_TX = { timeout: 20_000, maxWait: 10_000 } as const;
+
+/**
  * Concilia os lançamentos existentes (por sourceKey) com os desejados:
  * - cria os que faltam;
  * - atualiza valores/vencimentos dos existentes, sem nunca reduzir abaixo do já baixado;
@@ -849,7 +857,7 @@ export async function createSale(ctx: Ctx, raw: unknown, meta?: { origin: "API" 
     }
     await audit(tx, ctx, input.confirm ? "venda.criada_confirmada" : "venda.criada_rascunho", "Sale", sale.id, { code, grossCents: totals.grossCents });
     return { id: sale.id, code, warnings };
-  });
+  }, SALE_TX);
 }
 
 export async function updateSale(ctx: Ctx, id: string, raw: unknown) {
@@ -949,7 +957,7 @@ export async function updateSale(ctx: Ctx, id: string, raw: unknown) {
       depois: { grossCents: totals.grossCents, costCents: totals.costCents, sellerCommissionCents: totals.sellerCommissionCents },
     });
     return { id, code: sale.code, warnings };
-  });
+  }, SALE_TX);
 }
 
 /**
@@ -1022,7 +1030,7 @@ export async function cancelSale(ctx: Ctx, id: string, reason: string, opts: { r
     if (sale.tripId) await syncTripContract(tx, ctx.companyId, sale.tripId, { ctx });
     await audit(tx, ctx, "venda.cancelada", "Sale", id, { reason, warnings, tirarComprasDoCartao: !!opts.reverseCardCharges });
     return { warnings };
-  });
+  }, SALE_TX);
 }
 
 export async function duplicateSale(ctx: Ctx, id: string) {
@@ -1338,7 +1346,7 @@ export async function paySupplier(ctx: Ctx, saleId: string, raw: unknown) {
       refundDueDate: d.outcome === "A_MAIS" ? d.refundDueDate || null : null,
     });
     return { ok: true as const };
-  });
+  }, SALE_TX);
 }
 
 export async function getSale(ctx: Ctx, id: string) {

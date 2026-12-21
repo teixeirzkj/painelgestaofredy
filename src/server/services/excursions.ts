@@ -5,7 +5,7 @@
  * - Os custos da operação (ônibus, hotel, guia...) são contas a pagar vinculadas à excursão.
  * - Resultado = lucro das vendas − custos da excursão. Previsto × realizado vem das baixas.
  */
-import { prisma } from "../db";
+import { prisma, type Tx } from "../db";
 import { assertCan, can, today, type Ctx } from "../context";
 import { AppError } from "../errors";
 import { audit } from "../audit";
@@ -115,8 +115,9 @@ export async function getExcursion(ctx: Ctx, id: string) {
   };
 }
 
-async function nextNumber(companyId: string) {
-  const last = await prisma.excursion.findFirst({ where: { companyId }, orderBy: { number: "desc" }, select: { number: true } });
+// Lê pela transação (tx): com a conexão única do Worker, ler pelo `prisma` aqui travava a criação da excursão (P2028).
+async function nextNumber(tx: Tx, companyId: string) {
+  const last = await tx.excursion.findFirst({ where: { companyId }, orderBy: { number: "desc" }, select: { number: true } });
   return (last?.number ?? 0) + 1;
 }
 
@@ -134,7 +135,7 @@ export async function saveExcursion(ctx: Ctx, id: string | null, raw: unknown) {
       await audit(tx, ctx, "excursao.alterada", "Excursion", id, d);
       return { id };
     }
-    const number = await nextNumber(ctx.companyId);
+    const number = await nextNumber(tx, ctx.companyId);
     const exc = await tx.excursion.create({ data: { ...d, companyId: ctx.companyId, number, code: `EX-${d.startDate.slice(0, 4)}-${String(number).padStart(4, "0")}` } });
     await audit(tx, ctx, "excursao.criada", "Excursion", exc.id, d);
     return { id: exc.id };
