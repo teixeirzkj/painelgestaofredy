@@ -9,11 +9,11 @@
 import { workerDb } from "./worker-db";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/server/db";
-import { createSale, updateSale } from "@/server/services/sales";
+import { cancelSale, createSale, paySupplier, updateSale } from "@/server/services/sales";
 import { settleEntry } from "@/server/services/finance";
 import { createTrip } from "@/server/services/trips";
 import { saveExcursion } from "@/server/services/excursions";
-import { createSuggestedTemplates } from "@/server/services/contracts";
+import { createSuggestedTemplates, generateTripContract } from "@/server/services/contracts";
 import { exampleSale, makeCompany } from "./helpers";
 
 type Env = Awaited<ReturnType<typeof makeCompany>>;
@@ -77,8 +77,52 @@ describe("transações nas condições do Worker (uma conexão, banco remoto)", 
     expect([pay2.method, pay2.settledCents, pay2.status]).toEqual(["TRANSFERENCIA", 95537, "PAGO"]);
   }, 60_000);
 
+  // Com a trava do src/server/db.ts, qualquer uso do prisma global dentro destas transações falha na hora (SecondConnectionError).
+  it("venda numa viagem com contrato da viagem: trocar pagamento, tirar da viagem, pagar fornecedor e cancelar não pedem segunda conexão", async () => {
+    const trip = await createTrip(env.admin, { clientId: env.client.id, title: "Viagem com contrato" });
+    const a = await createSale(env.admin, { ...venda0904(), tripId: trip.id });
+    const b = await createSale(env.admin, { ...venda0904(), tripId: trip.id });
+    await generateTripContract(env.admin, trip.id);
+    const [rec] = await prisma.receivable.findMany({ where: { saleId: a.id, origin: "VENDA" } });
+    await settleEntry(env.fin, "receivable", rec.id, { date: "2026-12-04", amountCents: rec.amountCents, accountId: env.account.id });
+    const ids = (await prisma.saleItem.findMany({ where: { saleId: a.id }, orderBy: { sortOrder: "asc" } })).map((i) => i.id);
+    const troca = { cliente: [{ key: "p1", dueDate: "2026-12-04", amountCents: 147815, method: "TRANSFERENCIA" }], fornecedor: { supplierPayment: "FATURADO", supplierPayMethod: null } };
+    await updateSale(env.admin, a.id, { ...venda0904(ids, troca), tripId: trip.id });
+    await updateSale(env.admin, a.id, { ...venda0904(ids, troca), tripId: null }); // sai da viagem: o contrato da viagem é refeito
+    const custo = await prisma.payable.findFirstOrThrow({ where: { saleId: a.id, saleItemId: ids[0], origin: "CUSTO_VENDA", status: { not: "CANCELADO" } } });
+    await paySupplier(env.fin, a.id, { payableId: custo.id, date: "2026-12-03", amountCents: 90000, accountId: env.account.id, method: "PIX", outcome: "FINAL" });
+    await cancelSale(env.admin, b.id, "cliente desistiu");
+    expect((await prisma.sale.findUniqueOrThrow({ where: { id: b.id } })).status).toBe("CANCELADA");
+    expect(await prisma.contract.findFirst({ where: { tripId: trip.id } })).toBeNull(); // viagem sem vendas: contrato da viagem removido
+  }, 60_000);
+
+  it("V-2026-0880 (vídeo de 21/12): RAV vira over \"repasse do fornecedor\", total 9.211,33 e boleto ao fornecedor; com baixa da comissão", async () => {
+    const azul = (await prisma.supplier.create({ data: { companyId: env.company.id, name: "Azul Viagens", category: "OPERADORA" } })).id;
+    const venda = (ids: string[], v: { price: number; rav: number; over: number; boleto: boolean }) =>
+      exampleSale(env.client.id, azul, {
+        saleDate: "2026-12-04",
+        tripStart: "2026-12-20",
+        tripEnd: "2026-12-27",
+        locator: null,
+        passengers: [{ name: "Passageira Um" }, { name: "Passageiro Dois" }],
+        commission: { mode: "VALOR", amountCents: 0 },
+        // "O fornecedor" recebe do cliente; operadora "o próprio fornecedor"; repasse previsto 03/12 (antes da venda)
+        items: [{ id: ids[0] ?? null, productType: "PACOTE", description: "AÉREO + HOTEL", supplierId: azul, operatorId: null, commercialModel: "COMISSAO", priceCents: v.price, costCents: 0, supplierCommissionCents: 84900, ravCents: v.rav, overCents: v.over, overSource: "FORNECEDOR", locator: "QLDLGY", supplierDueDate: "2026-12-03", clientPayments: v.boleto ? [{ method: "BOLETO", amountCents: v.price, installments: 1, note: null }] : [] }],
+        payments: [],
+      });
+    const s = await createSale(env.admin, venda([], { price: 883733, rav: 37400, over: 0, boleto: false }));
+    const [comissao] = await prisma.receivable.findMany({ where: { saleId: s.id } });
+    await settleEntry(env.fin, "receivable", comissao.id, { date: "2026-12-04", amountCents: comissao.amountCents, accountId: env.account.id });
+    const ids = (await prisma.saleItem.findMany({ where: { saleId: s.id } })).map((i) => i.id);
+    workerDb.latencyMs = 150;
+    await expect(updateSale(env.admin, s.id, venda(ids, { price: 921133, rav: 0, over: 37400, boleto: true }))).resolves.toMatchObject({ code: s.code });
+    workerDb.latencyMs = 0;
+    const receber = await prisma.receivable.findMany({ where: { saleId: s.id, status: { not: "CANCELADO" } } });
+    expect(receber.map((r) => [r.amountCents, r.status])).toEqual([[122300, "PAGO"]]); // 849,00 de comissão + 374,00 de over
+  }, 60_000);
+
   it("criar viagem com uma conexão só não trava", async () => {
-    await expect(createTrip(env.admin, { clientId: env.client.id, title: "Viagem Guarapuava" })).resolves.toMatchObject({ code: expect.stringMatching(/^VG-\d{4}-0001$/) });
+    await expect(createTrip(env.admin, { clientId: env.client.id, title: "Viagem Guarapuava" })).resolves.toMatchObject({ code: expect.stringMatching(/^VG-\d{4}-\d{4}$/) });
   }, 30_000);
 
   it("criar excursão com uma conexão só não trava", async () => {

@@ -38,7 +38,7 @@ describe("toResult: diagnóstico do erro inesperado", () => {
   it("erro comum (TypeError) também aparece com o tipo; AppError não vai para o log", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(await toResult(async () => { throw new TypeError("x is undefined"); }, undefined, "cancelSaleAction")).toEqual({ ok: false, error: GENERICA });
-    expect(String(log.mock.calls[0][0])).toBe('[erro-inesperado] acao=cancelSaleAction {"tipo":"TypeError"}');
+    expect(String(log.mock.calls[0][0])).toMatch(/^\[erro-inesperado\] acao=cancelSaleAction ms=\d+ \{"tipo":"TypeError"/);
     log.mockClear();
     expect(await toResult(async () => { throw new AppError("Venda cancelada não pode ser alterada."); })).toMatchObject({ ok: false, error: "Venda cancelada não pode ser alterada." });
     expect(log).not.toHaveBeenCalled();
