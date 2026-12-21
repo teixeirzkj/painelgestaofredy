@@ -580,11 +580,10 @@ async function prepareSaleContractNow(tx: Tx, companyId: string, sale: SaleForCo
     documentJson: r.documentJson,
     missingFieldsJson: JSON.stringify(r.missing),
   };
-  await tx.contract.upsert({
-    where: { companyId_saleId: { companyId, saleId } },
-    create: { companyId, saleId, ...data },
-    update: data,
-  });
+  // UMA cópia da prévia por comando. Um upsert mandava o conteúdo duas vezes (create + update, ~80 KB com o
+  // Recibo + Contrato) e, no Worker, a conexão caía no meio da transação ao salvar a venda (V-2026-0880/0904).
+  if (existing) await tx.contract.update({ where: { id: existing.id }, data });
+  else await tx.contract.create({ data: { companyId, saleId, ...data } });
 }
 
 /**

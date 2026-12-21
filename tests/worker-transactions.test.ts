@@ -115,8 +115,15 @@ describe("transações nas condições do Worker (uma conexão, banco remoto)", 
     await settleEntry(env.fin, "receivable", comissao.id, { date: "2026-12-04", amountCents: comissao.amountCents, accountId: env.account.id });
     const ids = (await prisma.saleItem.findMany({ where: { saleId: s.id } })).map((i) => i.id);
     workerDb.latencyMs = 150;
+    workerDb.maior = { op: "", bytes: 0 };
     await expect(updateSale(env.admin, s.id, venda(ids, { price: 921133, rav: 0, over: 37400, boleto: true }))).resolves.toMatchObject({ code: s.code });
     workerDb.latencyMs = 0;
+    // a prévia do Recibo + Contrato tem ~40 KB: nenhum comando da transação pode levá-la duas vezes (o upsert levava ~80 KB
+    // e, em produção, o Worker fechava a conexão no meio da transação; Supavisor: "Client socket closed while state was busy")
+    const previa = await prisma.contract.findFirstOrThrow({ where: { saleId: s.id } });
+    const tamanho = previa.content!.length + previa.documentJson!.length;
+    expect(tamanho).toBeGreaterThan(30_000);
+    expect(workerDb.maior.bytes, `maior comando: ${workerDb.maior.op}`).toBeLessThan(tamanho * 1.3);
     const receber = await prisma.receivable.findMany({ where: { saleId: s.id, status: { not: "CANCELADO" } } });
     expect(receber.map((r) => [r.amountCents, r.status])).toEqual([[122300, "PAGO"]]); // 849,00 de comissão + 374,00 de over
   }, 60_000);
