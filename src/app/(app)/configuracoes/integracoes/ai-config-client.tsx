@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { CheckCircle2, CircleAlert, ExternalLink, KeyRound, Sparkles } from "lucide-react";
 import { Badge, Button, Card, CardHeader, Field, Input, Select } from "@/components/ui";
+import { PasswordInput } from "@/components/ui/client";
 import { useAction } from "@/components/use-action";
 import { removeAiConfigAction, saveAiConfigAction } from "@/app/actions";
 
@@ -112,7 +113,7 @@ export function AiConfigPanel({ config }: { config: AiConfigView }) {
                   </>
                 }
               >
-                <Input type="password" autoComplete="off" spellCheck={false} value={key} onChange={(e) => setKey(e.target.value)} placeholder={config.configured && !switching ? config.keyHint : info.prefix} />
+                <PasswordInput autoComplete="off" spellCheck={false} value={key} onChange={(e) => setKey(e.target.value)} placeholder={config.configured && !switching ? config.keyHint : info.prefix} />
               </Field>
               <Field label="Modelo (opcional)" hint={`Vazio usa o padrão: ${info.defaultModel}, o mais barato com leitura de imagem e PDF.`}>
                 <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder={info.defaultModel} spellCheck={false} />

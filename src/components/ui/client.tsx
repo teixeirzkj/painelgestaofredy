@@ -14,7 +14,7 @@ export const PasswordInput = React.forwardRef<HTMLInputElement, Omit<React.Input
       <button
         type="button"
         onClick={() => setShow((v) => !v)}
-        className="absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-md text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-brand-600"
+        className="absolute right-0 top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-md text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-brand-600 sm:size-9"
         aria-label={show ? "Ocultar senha" : "Mostrar senha"}
         aria-pressed={show}
         title={show ? "Ocultar senha" : "Mostrar senha"}
